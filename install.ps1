@@ -2,17 +2,24 @@ param(
     [string]$TargetDir = 'C:\Program Files (x86)\Google\Picasa3',
     [string]$LavDir = '',
     [string]$FfmpegPath = '',
-    [switch]$Uninstall
+    [string]$LibRawPath = '',
+    [switch]$Uninstall,
+    [switch]$RemoveMods
 )
 
 $ErrorActionPreference = 'Stop'
 
-$projDir    = Split-Path -Parent $MyInvocation.MyCommand.Path
-$repoRoot   = Split-Path -Parent $projDir
-$builtDll   = Join-Path $projDir 'build\winmm.dll'
-$destDll    = Join-Path $TargetDir 'winmm.dll'
-$destLav    = Join-Path $TargetDir 'lav'
-$destFfmpeg = Join-Path $TargetDir 'ffmpeg\ffmpeg.exe'
+$projDir      = Split-Path -Parent $MyInvocation.MyCommand.Path
+$repoRoot     = Split-Path -Parent $projDir
+$toolsDir     = Join-Path $repoRoot 'Refernce Material and Tool'
+$builtDll     = Join-Path $projDir 'build\winmm.dll'
+$destDll      = Join-Path $TargetDir 'winmm.dll'
+$destMods     = Join-Path $TargetDir 'mods'
+$destLav      = Join-Path $destMods 'lav'
+$destFfmpeg   = Join-Path $destMods 'ffmpeg\ffmpeg.exe'
+$destLibRaw   = Join-Path $destMods 'raw\libraw.dll'
+$legacyLav    = Join-Path $TargetDir 'lav'
+$legacyFfmpeg = Join-Path $TargetDir 'ffmpeg'
 
 if ($Uninstall) {
     if (Test-Path $destDll) {
@@ -21,8 +28,15 @@ if ($Uninstall) {
     } else {
         Write-Host "Not installed: $destDll does not exist."
     }
-    if (Test-Path $destLav) {
-        Write-Host "Note: portable LAV folder kept at $destLav (remove manually if desired)."
+    if ($RemoveMods) {
+        foreach ($d in @($destMods, $legacyLav, $legacyFfmpeg)) {
+            if (Test-Path $d) {
+                Remove-Item -Recurse -Force $d
+                Write-Host "Removed $d"
+            }
+        }
+    } elseif ((Test-Path $destMods) -or (Test-Path $legacyLav) -or (Test-Path $legacyFfmpeg)) {
+        Write-Host "Note: Companion folders kept under $destMods (delete manually or re-run with -Uninstall -RemoveMods)."
     }
     return
 }
@@ -37,20 +51,37 @@ if (-not (Test-Path (Join-Path $TargetDir 'Picasa3.exe'))) {
 Copy-Item -Force $builtDll $destDll
 Write-Host "Installed $destDll"
 
+# --- LAV Filters -> <Picasa3>\mods\lav\ ---
+$resolvedLavDir = ''
 if ($LavDir -ne '') {
     if (-not (Test-Path (Join-Path $LavDir 'LAVSplitter.ax'))) {
         throw "LAVSplitter.ax not found in $LavDir (make sure you downloaded the 32-bit x86 LAV Filters zip)."
     }
+    $resolvedLavDir = $LavDir
+} elseif (Test-Path $toolsDir) {
+    $foundLav = Get-ChildItem -Path $toolsDir -Filter 'LAVSplitter.ax' -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($foundLav) { $resolvedLavDir = $foundLav.Directory.FullName }
+}
+
+if ($resolvedLavDir -ne '') {
     New-Item -ItemType Directory -Force -Path $destLav | Out-Null
-    Copy-Item -Force -Path (Join-Path $LavDir '*.ax'), (Join-Path $LavDir '*.dll'), (Join-Path $LavDir '*.manifest') -Destination $destLav
+    Copy-Item -Force -Path (Join-Path $resolvedLavDir '*.ax'), (Join-Path $resolvedLavDir '*.dll'), (Join-Path $resolvedLavDir '*.manifest') -Destination $destLav
     if (-not (Test-Path (Join-Path $destLav 'LAVFilters.Dependencies.manifest'))) {
-        Write-Warning "LAVFilters.Dependencies.manifest was not found in $LavDir; portable LAV loading may fail with error 14001."
+        Write-Warning "LAVFilters.Dependencies.manifest was not found in $resolvedLavDir; portable LAV loading may fail with error 14001."
     }
-    Write-Host "Copied portable LAV Filters (*.ax, *.dll, *.manifest) into $destLav"
+    Write-Host "Installed portable LAV Filters into $destLav (from $resolvedLavDir)"
+} elseif (Test-Path (Join-Path $destLav 'LAVSplitter.ax')) {
+    Write-Host "Existing portable LAV Filters kept at $destLav"
 } else {
     Write-Host "Tip: Either install 32-bit LAV Filters system-wide, or unzip LAVFilters-x86.zip into $destLav"
 }
 
+if ((Test-Path (Join-Path $destLav 'LAVSplitter.ax')) -and (Test-Path $legacyLav)) {
+    Remove-Item -Recurse -Force $legacyLav
+    Write-Host "Cleaned up legacy folder: $legacyLav"
+}
+
+# --- FFmpeg -> <Picasa3>\mods\ffmpeg\ffmpeg.exe ---
 $resolvedFfmpeg = ''
 if ($FfmpegPath -ne '') {
     if (Test-Path -PathType Leaf $FfmpegPath) {
@@ -67,12 +98,9 @@ if ($FfmpegPath -ne '') {
     if ($resolvedFfmpeg -eq '') {
         throw "ffmpeg.exe not found at or under $FfmpegPath"
     }
-} else {
-    $toolsDir = Join-Path $repoRoot 'Refernce Material and Tool'
-    if (Test-Path $toolsDir) {
-        $found = Get-ChildItem -Path $toolsDir -Filter 'ffmpeg.exe' -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($found) { $resolvedFfmpeg = $found.FullName }
-    }
+} elseif (Test-Path $toolsDir) {
+    $found = Get-ChildItem -Path $toolsDir -Filter 'ffmpeg.exe' -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($found) { $resolvedFfmpeg = $found.FullName }
 }
 
 if ($resolvedFfmpeg -ne '') {
@@ -85,4 +113,39 @@ if ($resolvedFfmpeg -ne '') {
     Write-Host "Tip: For modern MP4 movie export, place ffmpeg.exe at $destFfmpeg (or put ffmpeg.exe in PATH), or re-run with -FfmpegPath."
     Write-Host "     Without ffmpeg.exe, PicasaVideoMod falls back cleanly to Picasa's legacy WMV exporter."
 }
+
+if ((Test-Path -PathType Leaf $destFfmpeg) -and (Test-Path $legacyFfmpeg)) {
+    Remove-Item -Recurse -Force $legacyFfmpeg
+    Write-Host "Cleaned up legacy folder: $legacyFfmpeg"
+}
+
+# --- LibRaw x86 -> <Picasa3>\mods\raw\libraw.dll ---
+$resolvedLibRaw = ''
+if ($LibRawPath -ne '') {
+    if (Test-Path -PathType Leaf $LibRawPath) {
+        $resolvedLibRaw = $LibRawPath
+    } elseif (Test-Path -PathType Container $LibRawPath) {
+        $found = Get-ChildItem -Path $LibRawPath -Filter 'libraw.dll' -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($found) { $resolvedLibRaw = $found.FullName }
+    }
+    if ($resolvedLibRaw -eq '') {
+        throw "libraw.dll not found at or under $LibRawPath"
+    }
+} else {
+    $preferredLibRaw = Join-Path $toolsDir 'LibRaw-0.22.3-x86\bin\libraw.dll'
+    if (Test-Path -PathType Leaf $preferredLibRaw) {
+        $resolvedLibRaw = $preferredLibRaw
+    }
+}
+
+if ($resolvedLibRaw -ne '') {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destLibRaw) | Out-Null
+    Copy-Item -Force $resolvedLibRaw $destLibRaw
+    Write-Host "Installed LibRaw x86 decoder: $destLibRaw (from $resolvedLibRaw)"
+} elseif (Test-Path -PathType Leaf $destLibRaw) {
+    Write-Host "Existing LibRaw decoder kept at $destLibRaw"
+} else {
+    Write-Host "Tip: Run .\build_libraw.ps1 to compile 32-bit libraw.dll, then re-run .\install.ps1 to enable modern RAW support."
+}
+
 Write-Host "Config file (auto-created on first Picasa launch): $env:LOCALAPPDATA\PicasaVideoMod\PicasaVideoMod.ini"

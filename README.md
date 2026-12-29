@@ -11,8 +11,9 @@ Restores modern video support (`.mp4`, `.mov`, `.m4v`, `.3gp`, `.3g2`, `.m2v`, `
   4. `RegisterExtTable` (`0x00512D80`) -> appends extra movie extensions to the scanner table
   5. `ytString_AppendCStr` (`0x00985AF0`) -> appends extra extensions to Picasa's movie file filter string
   QuickTime checks are left untouched so `qtsupport.dll` is never loaded.
-- In **both `Picasa3.exe` and `MovieThumb.exe`**: hooks `ole32.dll!CoCreateInstance` -> `IGraphBuilder::RenderFile`, `Render`, `AddSourceFilter`, `IMediaControl::Run`, `IMediaEvent::GetEvent`, and `ICaptureGraphBuilder2::RenderStream` to lazily load **portable 32-bit LAV Filters** from `<Picasa3>\lav\` if present, or fall back cleanly to system-registered DirectShow / LAV Filters.
+- In **both `Picasa3.exe` and `MovieThumb.exe`**: hooks `ole32.dll!CoCreateInstance` -> `IGraphBuilder::RenderFile`, `Render`, `AddSourceFilter`, `IMediaControl::Run`, `IMediaEvent::GetEvent`, and `ICaptureGraphBuilder2::RenderStream` to lazily load **portable 32-bit LAV Filters** from `<Picasa3>\mods\lav\` (legacy fallback: `<Picasa3>\lav\`) if present, or fall back cleanly to system-registered DirectShow / LAV Filters.
 - **FFmpeg MP4 Movie Export**: when `ffmpeg.exe` is available and `Engine=ffmpeg` (default), Picasa's folder movie export is redirected through `ffmpeg.exe` (`0x00467090` / `0x00555910`) to produce modern `.mp4` files with live progress/cancel, trim support, rotation handling, and automatic square-pixel fixing for anamorphic videos (e.g. 16:9 DVD rips). If `ffmpeg.exe` is not found or `Engine=wmv`, PicasaVideoMod leaves the legacy WMV export path active (with the `0x00467AEB` hang-fix patch still applied).
+- **LibRaw Modern RAW Decoding**: when `mods\raw\libraw.dll` (32-bit x86 LibRaw 0.22.3) is present and `EnableLibRaw=1`, Picasa's single RAW entry point (`0x008CFEB0`) is routed through LibRaw instead of Picasa's 2013 `dcraw v9.19`, fixing corrupted Olympus/OM `.ORF` decoding and adding modern RAW extensions (`.ori`, `.cr3`, `.rwl`, `.iiq`, `.gpr`, `.fff`). Native EXIF/XMP/GPS metadata parsing is preserved for TIFF-based RAWs.
 
 ## Build
 Requires Visual Studio 2026 (or Build Tools) with the **x86 C++ toolset** and Windows SDK 10.
@@ -35,13 +36,30 @@ Run PowerShell **as Administrator** (since `C:\Program Files (x86)\Google\Picasa
 # Option C: Also install ffmpeg.exe for modern MP4 movie export
 .\install.ps1 -FfmpegPath "C:\path\to\ffmpeg.exe"
 ```
+### Install Layout
+Everything stays neatly grouped so only `winmm.dll` and a single `mods\` folder are added to `C:\Program Files (x86)\Google\Picasa3\`:
+```
+C:\Program Files (x86)\Google\Picasa3\
+  winmm.dll
+  mods\
+    lav\                  (portable 32-bit LAV Filters)
+    ffmpeg\ffmpeg.exe     (modern MP4 movie exporter)
+    raw\libraw.dll        (32-bit LibRaw 0.22.3 RAW decoder)
+```
+*(Legacy root `lav\` and `ffmpeg\` folders are still recognized as fallback and automatically cleaned up when `install.ps1` deploys into `mods\`.)*
+
+Get the **32-bit (`x86`)** release of **LAV Filters** from GitHub (`Nevcairiel/LAVFilters/releases`):
+- For Option A, download `LAVFilters-<ver>-x86.zip`, extract it, and pass the folder containing `LAVSplitter.ax`, `LAVVideo.ax`, `LAVAudio.ax`, `LAVFilters.Dependencies.manifest`, and the FFmpeg `*.dll` files. If copying manually into `C:\Program Files (x86)\Google\Picasa3\mods\lav\`, make sure to include `LAVFilters.Dependencies.manifest` (required by Windows SxS; omitting it causes `err=14001`).
+- For Option B, run the LAV Filters installer and make sure the **x86** filters are enabled.
+
 ### FFmpeg Export Setup
 `PicasaVideoMod` automatically searches for `ffmpeg.exe` in:
 1. `FfmpegPath` in `PicasaVideoMod.ini` (if set)
-2. `C:\Program Files (x86)\Google\Picasa3\ffmpeg\ffmpeg.exe`
-3. `C:\Program Files (x86)\Google\Picasa3\ffmpeg.exe`
-4. `%LOCALAPPDATA%\PicasaVideoMod\ffmpeg\ffmpeg.exe`
-5. `ffmpeg.exe` on `PATH`
+2. `C:\Program Files (x86)\Google\Picasa3\mods\ffmpeg\ffmpeg.exe`
+3. `C:\Program Files (x86)\Google\Picasa3\ffmpeg\ffmpeg.exe` (legacy)
+4. `C:\Program Files (x86)\Google\Picasa3\ffmpeg.exe` (legacy)
+5. `%LOCALAPPDATA%\PicasaVideoMod\ffmpeg\ffmpeg.exe`
+6. `ffmpeg.exe` on `PATH`
 
 If `ffmpeg.exe` is not present, movie export falls back automatically to Picasa's legacy LAV + WMV exporter.
 
@@ -64,6 +82,15 @@ All `[Export]` encoding options reload on every export without restarting Picasa
 - `MaxHeight=0` (`0` = keep original height)
 - `KeepFileTimestamps=1` (preserves source creation/modified timestamps)
 - `ExtraArgs=` (optional extra FFmpeg output arguments appended before `-f mp4`)
+
+### `[Raw]` Options (LibRaw)
+- `EnableLibRaw=1` (`1` = use `mods\raw\libraw.dll`, `0` = fall back to legacy `dcraw v9.19`; restart required)
+- `UseCameraWB=1` (`1` = camera As-Shot white balance, `0` = auto WB)
+- `AutoBright=1` (`1` = automatic brightness matching Picasa/dcraw)
+- `DemosaicQuality=3` (`0`=linear, `2`=PPG, `3`=AHD, `11`=DHT, `12`=AAHD)
+- `HalfSize=0` (`1` = faster half-size decode, `0` = full resolution)
+
+*(For folders with previously cached broken `.ORF` thumbnails, right-click the folder in Picasa and choose **Refresh Thumbnails**.)*
 Get the **32-bit (`x86`)** release of **LAV Filters** from GitHub (`Nevcairiel/LAVFilters/releases`):
 - For Option A, download `LAVFilters-<ver>-x86.zip`, extract it, and pass the folder containing `LAVSplitter.ax`, `LAVVideo.ax`, `LAVAudio.ax`, `LAVFilters.Dependencies.manifest`, and the FFmpeg `*.dll` files. If copying manually into `C:\Program Files (x86)\Google\Picasa3\lav\`, make sure to include `LAVFilters.Dependencies.manifest` (required by Windows SxS; omitting it causes `err=14001`).
 - For Option B, run the LAV Filters installer and make sure the **x86** filters are enabled.
@@ -79,6 +106,10 @@ Runtime logs are written to:
 
 ## Uninstall
 ```powershell
+# Remove winmm.dll only (keeps mods\ folder)
 .\install.ps1 -Uninstall
+
+# Remove winmm.dll and mods\ (plus any legacy lav\ / ffmpeg\ folders)
+.\install.ps1 -Uninstall -RemoveMods
 ```
-Or simply delete `C:\Program Files (x86)\Google\Picasa3\winmm.dll`.
+Or simply delete `C:\Program Files (x86)\Google\Picasa3\winmm.dll` (and `mods\` if desired).

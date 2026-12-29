@@ -125,10 +125,11 @@ namespace {
             "Engine=ffmpeg\r\n"
             "\r\n"
             "; Optional explicit path to ffmpeg.exe. Leave blank to auto-detect:\r\n"
-            ";   1) <Picasa3>\\ffmpeg\\ffmpeg.exe\r\n"
-            ";   2) <Picasa3>\\ffmpeg.exe\r\n"
-            ";   3) %LOCALAPPDATA%\\PicasaVideoMod\\ffmpeg\\ffmpeg.exe\r\n"
-            ";   4) ffmpeg.exe in PATH\r\n"
+            ";   1) <Picasa3>\\mods\\ffmpeg\\ffmpeg.exe\r\n"
+            ";   2) <Picasa3>\\ffmpeg\\ffmpeg.exe (legacy)\r\n"
+            ";   3) <Picasa3>\\ffmpeg.exe (legacy)\r\n"
+            ";   4) %LOCALAPPDATA%\\PicasaVideoMod\\ffmpeg\\ffmpeg.exe\r\n"
+            ";   5) ffmpeg.exe in PATH\r\n"
             "FfmpegPath=\r\n"
             "\r\n"
             "; Encoding mode: h264 | hevc | copy\r\n"
@@ -154,7 +155,19 @@ namespace {
             "KeepFileTimestamps=1\r\n"
             "\r\n"
             "; Optional extra FFmpeg output arguments appended before -f mp4\r\n"
-            "ExtraArgs=\r\n";
+            "ExtraArgs=\r\n"
+            "\r\n"
+            "[Raw]\r\n"
+            "; 1 = decode RAW files with LibRaw 0.22.3 (mods\\raw\\libraw.dll), 0 = Picasa legacy dcraw v9.19\r\n"
+            "EnableLibRaw=1\r\n"
+            "; 1 = use camera As-Shot white balance, 0 = auto white balance\r\n"
+            "UseCameraWB=1\r\n"
+            "; 1 = automatic brightness (matches Picasa/dcraw), 0 = disable auto brightness\r\n"
+            "AutoBright=1\r\n"
+            "; Demosaic quality: 0=linear, 2=PPG, 3=AHD (default), 11=DHT, 12=AAHD\r\n"
+            "DemosaicQuality=3\r\n"
+            "; 1 = faster half-size RAW decode, 0 = full resolution\r\n"
+            "HalfSize=0\r\n";
 
         HANDLE hFile = CreateFileW(iniPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
             CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -222,6 +235,8 @@ namespace {
 
         std::wstring exeDir = GetExeDirectory();
         if (!exeDir.empty()) {
+            std::wstring candMod = exeDir + L"\\mods\\ffmpeg\\ffmpeg.exe";
+            if (FileExistsW(candMod)) return candMod;
             std::wstring cand1 = exeDir + L"\\ffmpeg\\ffmpeg.exe";
             if (FileExistsW(cand1)) return cand1;
             std::wstring cand2 = exeDir + L"\\ffmpeg.exe";

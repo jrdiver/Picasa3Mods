@@ -4,6 +4,7 @@
 #include <cstring>
 #include "MinHook.h"
 #include "picasa_video_hooks.h"
+#include "picasa_raw_hook.h"
 #include "ffmpeg_export.h"
 #include "log.h"
 
@@ -81,6 +82,20 @@ namespace {
         nullptr
     };
 
+    const char* const kExtraRawExts[] = {
+        ".ori", ".cr3", ".rwl", ".iiq", ".gpr", ".fff",
+        nullptr
+    };
+
+    const StaticYtString kExtraStaticRawYtExts[] = {
+        { 0xFFu | (4u << 8), ".ori" },
+        { 0xFFu | (4u << 8), ".cr3" },
+        { 0xFFu | (4u << 8), ".rwl" },
+        { 0xFFu | (4u << 8), ".iiq" },
+        { 0xFFu | (4u << 8), ".gpr" },
+        { 0xFFu | (4u << 8), ".fff" },
+    };
+
     const char* kFilterAppendExts = ";*.mov;*.m4v;*.3gp;*.3g2;*.m2v;*.webm;*.mts;*.m2ts;*.flv;*.ogv;*.ogg";
 
     bool VerifySignature(const char* name, uintptr_t addr, const uint8_t* sig, size_t len) {
@@ -134,17 +149,23 @@ namespace {
         }
 
         const char* cstr = reinterpret_cast<const char*>(*ytStrPtr) + 4;
-        if (_stricmp(cstr, ".mkv") != 0) {
-            return;
+        if (_stricmp(cstr, ".mkv") == 0) {
+            t_inRegisterExt = true;
+            LogVerbosePrintf("RegisterExtension(.mkv, fileType=%d) -> registering extra DirectShow movie extensions", fileType);
+            for (const auto& ext : kExtraStaticYtExts) {
+                void* ptr = const_cast<StaticYtString*>(&ext);
+                g_origRegisterExtension(scannerObj, &ptr, fileType);
+            }
+            t_inRegisterExt = false;
+        } else if (IsLibRawActive() && _stricmp(cstr, ".orf") == 0) {
+            t_inRegisterExt = true;
+            LogVerbosePrintf("RegisterExtension(.orf, fileType=%d) -> registering extra LibRaw extensions", fileType);
+            for (const auto& ext : kExtraStaticRawYtExts) {
+                void* ptr = const_cast<StaticYtString*>(&ext);
+                g_origRegisterExtension(scannerObj, &ptr, fileType);
+            }
+            t_inRegisterExt = false;
         }
-
-        t_inRegisterExt = true;
-        LogVerbosePrintf("RegisterExtension(.mkv, fileType=%d) -> registering extra DirectShow movie extensions", fileType);
-        for (const auto& ext : kExtraStaticYtExts) {
-            void* ptr = const_cast<StaticYtString*>(&ext);
-            g_origRegisterExtension(scannerObj, &ptr, fileType);
-        }
-        t_inRegisterExt = false;
     }
 
     // Hook 3: UnregisterExtension (0x004FA8B0, custom WPO: EAX = ytStrPtr, [ESP+4] = scannerObj, ret 4)
@@ -183,10 +204,15 @@ namespace {
     // Hook 4: RegisterExtTable (0x00512D80, custom WPO: EAX = const char**, 0 stack args, ret)
     void* g_origRegisterExtTable = nullptr;
 
-    const char* const* __stdcall GetExtraExtTableIfMovieTable(const char* const* tbl) {
-        if (tbl && tbl[0] && _stricmp(tbl[0], ".avi") == 0) {
+    const char* const* __stdcall GetExtraExtTable(const char* const* tbl) {
+        if (!tbl || !tbl[0]) return nullptr;
+        if (_stricmp(tbl[0], ".avi") == 0) {
             LogVerbosePrintf("RegisterExtTable(.avi...) -> appending extra DirectShow movie extensions");
             return kExtraMovieExts;
+        }
+        if (IsLibRawActive() && _stricmp(tbl[0], ".raw") == 0) {
+            LogVerbosePrintf("RegisterExtTable(.raw...) -> appending extra LibRaw extensions");
+            return kExtraRawExts;
         }
         return nullptr;
     }
@@ -199,7 +225,7 @@ namespace {
             mov ebx, eax
             call dword ptr [g_origRegisterExtTable]
             push ebx
-            call GetExtraExtTableIfMovieTable
+            call GetExtraExtTable
             test eax, eax
             jz done
             call dword ptr [g_origRegisterExtTable]
@@ -252,6 +278,13 @@ namespace {
                 for (const char* ext : kExtraDirectShowExts) {
                     if (_stricmp(dot, ext) == 0) {
                         return 10;
+                    }
+                }
+                if (IsLibRawActive()) {
+                    for (size_t i = 0; kExtraRawExts[i] != nullptr; ++i) {
+                        if (_stricmp(dot, kExtraRawExts[i]) == 0) {
+                            return 18; // RAW image type
+                        }
                     }
                 }
             }
@@ -475,8 +508,11 @@ bool InstallPicasaVideoHooks() {
         }
     }
 
-    LogPrintf("Picasa video hooks ready (core=%s, export=%s)",
+    const bool rawOk = InstallPicasaRawHook(base);
+
+    LogPrintf("Picasa hooks ready (video=%s, export=%s, raw=%s)",
         ok ? "ok" : "partial",
-        IsFfmpegExportActive() ? "ffmpeg-mp4" : "legacy-wmv");
+        IsFfmpegExportActive() ? "ffmpeg-mp4" : "legacy-wmv",
+        rawOk ? "libraw" : "legacy-dcraw");
     return ok;
 }

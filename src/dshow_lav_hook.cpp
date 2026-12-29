@@ -81,6 +81,23 @@ namespace {
         wchar_t* slash = wcsrchr(exePath, L'\\');
         if (!slash) return false;
         slash[1] = L'\0';
+
+        // Prefer <exeDir>mods\lav\ layout, falling back to legacy <exeDir>lav (if present)
+        wchar_t modCandidate[MAX_PATH] = {};
+        if (swprintf_s(modCandidate, L"%smods\\lav\\%s", exePath, fileName) > 0) {
+            DWORD fAttrs = GetFileAttributesW(modCandidate);
+            if (fAttrs != INVALID_FILE_ATTRIBUTES && (fAttrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                return wcscpy_s(outPath, outCount, modCandidate) == 0;
+            }
+            wchar_t modDir[MAX_PATH] = {};
+            if (swprintf_s(modDir, L"%smods\\lav", exePath) > 0) {
+                DWORD dAttrs = GetFileAttributesW(modDir);
+                if (dAttrs != INVALID_FILE_ATTRIBUTES && (dAttrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                    return wcscpy_s(outPath, outCount, modCandidate) == 0;
+                }
+            }
+        }
+
         int n = swprintf_s(outPath, outCount, L"%slav\\%s", exePath, fileName);
         return n > 0;
     }
@@ -128,7 +145,7 @@ namespace {
                                     manifestPath, GetLastError());
                             }
                         } else {
-                            LogPrintfW(L"WARNING: Missing %s — re-run install.ps1 or copy LAVFilters.Dependencies.manifest into lav\\ (otherwise LoadLibrary fails with err=14001)",
+                            LogPrintfW(L"WARNING: Missing %s — re-run install.ps1 or copy LAVFilters.Dependencies.manifest into mods\\lav\\ (otherwise LoadLibrary fails with err=14001)",
                                 manifestPath);
                         }
                     }
