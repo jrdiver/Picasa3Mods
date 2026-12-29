@@ -45,6 +45,7 @@ C:\Program Files (x86)\Google\Picasa3\
     lav\                  (portable 32-bit LAV Filters)
     ffmpeg\ffmpeg.exe     (modern MP4 movie exporter)
     raw\libraw.dll        (32-bit LibRaw 0.22.3 RAW decoder)
+    raw\lensfun\*.xml     (optional Lensfun lens correction profiles)
 ```
 *(Legacy root `lav\` and `ffmpeg\` folders are still recognized as fallback and automatically cleaned up when `install.ps1` deploys into `mods\`.)*
 
@@ -83,12 +84,18 @@ All `[Export]` encoding options reload on every export without restarting Picasa
 - `KeepFileTimestamps=1` (preserves source creation/modified timestamps)
 - `ExtraArgs=` (optional extra FFmpeg output arguments appended before `-f mp4`)
 
-### `[Raw]` Options (LibRaw)
+### `[Raw]` Options (LibRaw + Lens Corrections)
 - `EnableLibRaw=1` (`1` = use `mods\raw\libraw.dll`, `0` = fall back to legacy `dcraw v9.19`; restart required)
 - `UseCameraWB=1` (`1` = camera As-Shot white balance, `0` = auto WB)
-- `AutoBright=1` (`1` = automatic brightness matching Picasa/dcraw)
-- `DemosaicQuality=3` (`0`=linear, `2`=PPG, `3`=AHD, `11`=DHT, `12`=AAHD)
+- `AutoBright=0` (`0` = preserve dark exposures/night skies, `1` = dcraw auto brightness)
+- `HighlightMode=2` (`0`=clip, `1`=unclip, `2`=blend, `3-9`=rebuild)
+- `FbddNoiseReduction=1` (`0`=off, `1`=light pre-demosaic NR, `2`=full)
+- `WaveletDenoise=0` (wavelet denoise threshold; `0`=off, try `100-400` for high-ISO grain)
+- `DemosaicQuality=2` (`0`=linear, `2`=PPG [fast], `3`=AHD, `11`=DHT, `12`=AAHD)
 - `HalfSize=0` (`1` = faster half-size decode, `0` = full resolution)
+- `LensCorrection=1` (applies embedded DNG `OpcodeList3` automatically, or Lensfun XML profiles from `mods\raw\lensfun\*.xml` for `.ORF`/`.ARW`/etc.)
+- `LensVignetting=1` (radial vignetting correction in linear light)
+- `LensAutoScale=1` (auto-zoom slightly to remove black borders after distortion correction)
 
 *(For folders with previously cached broken `.ORF` thumbnails, right-click the folder in Picasa and choose **Refresh Thumbnails**.)*
 Get the **32-bit (`x86`)** release of **LAV Filters** from GitHub (`Nevcairiel/LAVFilters/releases`):

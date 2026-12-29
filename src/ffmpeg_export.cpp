@@ -162,12 +162,24 @@ namespace {
             "EnableLibRaw=1\r\n"
             "; 1 = use camera As-Shot white balance, 0 = auto white balance\r\n"
             "UseCameraWB=1\r\n"
-            "; 1 = automatic brightness (matches Picasa/dcraw), 0 = disable auto brightness\r\n"
-            "AutoBright=1\r\n"
-            "; Demosaic quality: 0=linear, 2=PPG, 3=AHD (default), 11=DHT, 12=AAHD\r\n"
-            "DemosaicQuality=3\r\n"
+            "; 0 = preserve dark exposures/night skies (recommended), 1 = dcraw auto brightness\r\n"
+            "AutoBright=0\r\n"
+            "; Highlight recovery: 0=clip, 1=unclip, 2=blend (default, reduces magenta highlights), 3-9=rebuild\r\n"
+            "HighlightMode=2\r\n"
+            "; Pre-demosaic FBDD noise reduction: 0=off, 1=light (default), 2=full\r\n"
+            "FbddNoiseReduction=1\r\n"
+            "; Wavelet denoise threshold (0 = off, try 100-400 for grainy high-ISO shots)\r\n"
+            "WaveletDenoise=0\r\n"
+            "; Demosaic quality: 0=linear, 2=PPG (default, fast), 3=AHD, 11=DHT, 12=AAHD\r\n"
+            "DemosaicQuality=2\r\n"
             "; 1 = faster half-size RAW decode, 0 = full resolution\r\n"
-            "HalfSize=0\r\n";
+            "HalfSize=0\r\n"
+            "; 1 = apply DNG OpcodeList3 or Lensfun XML lens corrections (mods\\raw\\lensfun\\*.xml)\r\n"
+            "LensCorrection=1\r\n"
+            "; 1 = apply radial vignetting correction in linear light\r\n"
+            "LensVignetting=1\r\n"
+            "; 1 = auto-zoom slightly to eliminate black edges after distortion correction\r\n"
+            "LensAutoScale=1\r\n";
 
         HANDLE hFile = CreateFileW(iniPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
             CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);

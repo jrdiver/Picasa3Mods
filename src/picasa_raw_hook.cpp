@@ -11,6 +11,7 @@
 
 #include "MinHook.h"
 #include "picasa_raw_hook.h"
+#include "lens_correction.h"
 #include "log.h"
 
 namespace {
@@ -110,9 +111,15 @@ namespace {
 
     struct RawConfig {
         bool useCameraWB = true;
-        bool autoBright = true;
-        int demosaicQuality = 3;
+        bool autoBright = false;
+        int highlightMode = 2;
+        int fbddNoiseReduction = 1;
+        float waveletDenoise = 0.0f;
+        int demosaicQuality = 2;
         bool halfSize = false;
+        bool lensCorrection = true;
+        bool lensVignetting = true;
+        bool lensAutoScale = true;
     };
 
     bool FileExistsW(const std::wstring& path) {
@@ -150,11 +157,24 @@ namespace {
         std::wstring ini = FindIniPath();
         if (ini.empty()) return cfg;
         cfg.useCameraWB = GetPrivateProfileIntW(L"Raw", L"UseCameraWB", 1, ini.c_str()) != 0;
-        cfg.autoBright = GetPrivateProfileIntW(L"Raw", L"AutoBright", 1, ini.c_str()) != 0;
-        cfg.demosaicQuality = static_cast<int>(GetPrivateProfileIntW(L"Raw", L"DemosaicQuality", 3, ini.c_str()));
+        cfg.autoBright = GetPrivateProfileIntW(L"Raw", L"AutoBright", 0, ini.c_str()) != 0;
+        cfg.highlightMode = static_cast<int>(GetPrivateProfileIntW(L"Raw", L"HighlightMode", 2, ini.c_str()));
+        if (cfg.highlightMode < 0) cfg.highlightMode = 0;
+        if (cfg.highlightMode > 9) cfg.highlightMode = 9;
+        cfg.fbddNoiseReduction = static_cast<int>(GetPrivateProfileIntW(L"Raw", L"FbddNoiseReduction", 1, ini.c_str()));
+        if (cfg.fbddNoiseReduction < 0) cfg.fbddNoiseReduction = 0;
+        if (cfg.fbddNoiseReduction > 2) cfg.fbddNoiseReduction = 2;
+        wchar_t wdBuf[64] = {};
+        GetPrivateProfileStringW(L"Raw", L"WaveletDenoise", L"0", wdBuf, 64, ini.c_str());
+        cfg.waveletDenoise = static_cast<float>(wcstod(wdBuf, nullptr));
+        if (cfg.waveletDenoise < 0.0f) cfg.waveletDenoise = 0.0f;
+        cfg.demosaicQuality = static_cast<int>(GetPrivateProfileIntW(L"Raw", L"DemosaicQuality", 2, ini.c_str()));
         if (cfg.demosaicQuality < 0) cfg.demosaicQuality = 0;
         if (cfg.demosaicQuality > 12) cfg.demosaicQuality = 12;
         cfg.halfSize = GetPrivateProfileIntW(L"Raw", L"HalfSize", 0, ini.c_str()) != 0;
+        cfg.lensCorrection = GetPrivateProfileIntW(L"Raw", L"LensCorrection", 1, ini.c_str()) != 0;
+        cfg.lensVignetting = GetPrivateProfileIntW(L"Raw", L"LensVignetting", 1, ini.c_str()) != 0;
+        cfg.lensAutoScale = GetPrivateProfileIntW(L"Raw", L"LensAutoScale", 1, ini.c_str()) != 0;
         return cfg;
     }
 
@@ -434,6 +454,9 @@ namespace {
         lr->params.gamm[0] = 1.0 / 2.4;
         lr->params.gamm[1] = 12.92;
         lr->params.no_auto_bright = cfg.autoBright ? 0 : 1;
+        lr->params.highlight = cfg.highlightMode;
+        lr->params.fbdd_noiserd = cfg.fbddNoiseReduction;
+        lr->params.threshold = cfg.waveletDenoise;
         lr->params.user_qual = cfg.demosaicQuality;
         lr->params.half_size = cfg.halfSize ? 1 : 0;
 
@@ -482,30 +505,40 @@ namespace {
         const uint8_t* srcBase = img->data;
         uint8_t* dstBase = params->outImg.pixels;
 
-        if (srcChannels == 3) {
-            for (uint32_t y = 0; y < h; ++y) {
-                const uint8_t* src = srcBase + static_cast<size_t>(y) * w * 3;
-                uint8_t* dst = dstBase + static_cast<size_t>(y) * dstStride * 4;
-                for (uint32_t x = 0; x < w; ++x) {
-                    dst[0] = src[2]; // B
-                    dst[1] = src[1]; // G
-                    dst[2] = src[0]; // R
-                    dst[3] = 0xFF;
-                    src += 3;
-                    dst += 4;
+        LensCorrectionOptions lensOpts;
+        lensOpts.enable = cfg.lensCorrection;
+        lensOpts.enableVignetting = cfg.lensVignetting;
+        lensOpts.autoScale = cfg.lensAutoScale;
+
+        const bool lensApplied = ApplyLensCorrectionToYtImage(
+            lr, srcBase, w, h, srcChannels, dstBase, dstStride, lensOpts);
+
+        if (!lensApplied) {
+            if (srcChannels == 3) {
+                for (uint32_t y = 0; y < h; ++y) {
+                    const uint8_t* src = srcBase + static_cast<size_t>(y) * w * 3;
+                    uint8_t* dst = dstBase + static_cast<size_t>(y) * dstStride * 4;
+                    for (uint32_t x = 0; x < w; ++x) {
+                        dst[0] = src[2]; // B
+                        dst[1] = src[1]; // G
+                        dst[2] = src[0]; // R
+                        dst[3] = 0xFF;
+                        src += 3;
+                        dst += 4;
+                    }
                 }
-            }
-        } else {
-            for (uint32_t y = 0; y < h; ++y) {
-                const uint8_t* src = srcBase + static_cast<size_t>(y) * w;
-                uint8_t* dst = dstBase + static_cast<size_t>(y) * dstStride * 4;
-                for (uint32_t x = 0; x < w; ++x) {
-                    const uint8_t g = src[x];
-                    dst[0] = g;
-                    dst[1] = g;
-                    dst[2] = g;
-                    dst[3] = 0xFF;
-                    dst += 4;
+            } else {
+                for (uint32_t y = 0; y < h; ++y) {
+                    const uint8_t* src = srcBase + static_cast<size_t>(y) * w;
+                    uint8_t* dst = dstBase + static_cast<size_t>(y) * dstStride * 4;
+                    for (uint32_t x = 0; x < w; ++x) {
+                        const uint8_t g = src[x];
+                        dst[0] = g;
+                        dst[1] = g;
+                        dst[2] = g;
+                        dst[3] = 0xFF;
+                        dst += 4;
+                    }
                 }
             }
         }

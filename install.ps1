@@ -3,6 +3,7 @@ param(
     [string]$LavDir = '',
     [string]$FfmpegPath = '',
     [string]$LibRawPath = '',
+    [string]$LensfunDir = '',
     [switch]$Uninstall,
     [switch]$RemoveMods
 )
@@ -18,6 +19,7 @@ $destMods     = Join-Path $TargetDir 'mods'
 $destLav      = Join-Path $destMods 'lav'
 $destFfmpeg   = Join-Path $destMods 'ffmpeg\ffmpeg.exe'
 $destLibRaw   = Join-Path $destMods 'raw\libraw.dll'
+$destLensfun  = Join-Path $destMods 'raw\lensfun'
 $legacyLav    = Join-Path $TargetDir 'lav'
 $legacyFfmpeg = Join-Path $TargetDir 'ffmpeg'
 
@@ -146,6 +148,32 @@ if ($resolvedLibRaw -ne '') {
     Write-Host "Existing LibRaw decoder kept at $destLibRaw"
 } else {
     Write-Host "Tip: Run .\build_libraw.ps1 to compile 32-bit libraw.dll, then re-run .\install.ps1 to enable modern RAW support."
+}
+
+# --- Lensfun XML profiles -> <Picasa3>\mods\raw\lensfun\ ---
+$resolvedLensfunDir = ''
+if ($LensfunDir -ne '') {
+    if (-not (Test-Path -PathType Container $LensfunDir)) {
+        throw "Lensfun directory not found: $LensfunDir"
+    }
+    $resolvedLensfunDir = $LensfunDir
+} elseif (Test-Path $toolsDir) {
+    $foundLf = Get-ChildItem -Path $toolsDir -Include 'mil-olympus.xml','slr-sony.xml' -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($foundLf) { $resolvedLensfunDir = $foundLf.Directory.FullName }
+}
+
+if ($resolvedLensfunDir -ne '') {
+    New-Item -ItemType Directory -Force -Path $destLensfun | Out-Null
+    $xmls = Get-ChildItem -Path $resolvedLensfunDir -Filter '*.xml' -File -ErrorAction SilentlyContinue
+    if ($xmls) {
+        Copy-Item -Force -Path $xmls.FullName -Destination $destLensfun
+        Write-Host "Installed $($xmls.Count) Lensfun XML profile(s) into $destLensfun (from $resolvedLensfunDir)"
+    }
+} elseif ((Test-Path -PathType Container $destLensfun) -and (Get-ChildItem -Path $destLensfun -Filter '*.xml' -File -ErrorAction SilentlyContinue)) {
+    Write-Host "Existing Lensfun XML profiles kept at $destLensfun"
+} else {
+    Write-Host "Tip: DNG OpcodeList3 lens correction works out of the box. For .ORF/.ARW/.NEF/.CR3 lens profiles,"
+    Write-Host "     drop Lensfun XML files (e.g. mil-olympus.xml, mil-sony.xml) into $toolsDir\lensfun-db\ and re-run .\install.ps1."
 }
 
 Write-Host "Config file (auto-created on first Picasa launch): $env:LOCALAPPDATA\PicasaVideoMod\PicasaVideoMod.ini"

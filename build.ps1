@@ -34,7 +34,7 @@ $cmdLines = @(
     'if errorlevel 1 exit /b %errorlevel%',
     "pushd `"$projDir`"",
     'if errorlevel 1 exit /b %errorlevel%',
-    "cl.exe /nologo /std:c++17 /W3 /O2 $crtFlag /EHsc /LD /I`"$mhInc`" /I`"$lavInc`" /I`"$librawInc`" /Fo`"$buildDir\\`" /Fe`"$buildDir\winmm.dll`" src\dllmain.cpp src\winmm_proxy.cpp src\log.cpp src\picasa_video_hooks.cpp src\picasa_raw_hook.cpp src\dshow_lav_hook.cpp src\ffmpeg_export.cpp /link /LTCG /DEF:src\winmm.def `"$mhLib`" ole32.lib uuid.lib strmiids.lib user32.lib kernel32.lib /IMPLIB:`"$buildDir\winmm_proxy_build.lib`"",
+    "cl.exe /nologo /std:c++17 /W3 /O2 $crtFlag /EHsc /LD /I`"$mhInc`" /I`"$lavInc`" /I`"$librawInc`" /Fo`"$buildDir\\`" /Fe`"$buildDir\winmm.dll`" src\dllmain.cpp src\winmm_proxy.cpp src\log.cpp src\picasa_video_hooks.cpp src\picasa_raw_hook.cpp src\lens_correction.cpp src\dshow_lav_hook.cpp src\ffmpeg_export.cpp /link /LTCG /DEF:src\winmm.def `"$mhLib`" ole32.lib uuid.lib strmiids.lib user32.lib kernel32.lib /IMPLIB:`"$buildDir\winmm_proxy_build.lib`"",
     'if errorlevel 1 (popd & exit /b %errorlevel%)',
     "cl.exe /nologo /std:c++17 /W3 /O2 $crtFlag /EHsc /Fo`"$buildDir\\`" /Fe`"$buildDir\smoke_test.exe`" test\smoke_test.cpp /link ole32.lib uuid.lib strmiids.lib winmm.lib",
     'if errorlevel 1 (popd & exit /b %errorlevel%)',
