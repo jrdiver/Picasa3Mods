@@ -98,6 +98,7 @@ On first launch, PicasaVideoMod creates:
 | `[Raw]` | `WaveletDenoise` | `0` | Wavelet denoise threshold (`0`=off; try `100`–`400` for high-ISO grain) |
 | `[Raw]` | `DemosaicQuality` | `2` | `0`=linear, `2`=PPG (fast), `3`=AHD, `11`=DHT, `12`=AAHD |
 | `[Raw]` | `HalfSize` | `0` | `1` = faster half-size decode, `0` = full resolution |
+| `[Raw]` | `PreviewHalfSize` | `1` | `1` = fast half-size decode for thumbnails/edit previews (full-res kept for export/100% zoom) |
 | `[Raw]` | `LensCorrection` | `1` | Applies DNG `OpcodeList3` or Lensfun XML profiles from `mods\raw\lensfun\` |
 | `[Raw]` | `LensVignetting` | `1` | Linear-light radial vignetting correction |
 | `[Raw]` | `LensAutoScale` | `1` | Slightly zooms to remove black borders after distortion correction |

@@ -84,23 +84,27 @@ namespace {
     using FnLibRawUnpackThumb        = int (__cdecl*)(libraw_data_t*);
     using FnLibRawMakeMemThumb       = libraw_processed_image_t* (__cdecl*)(libraw_data_t*, int* errc);
     using FnLibRawClearMem           = void (__cdecl*)(libraw_processed_image_t*);
+    using FnLibRawFreeImage          = void (__cdecl*)(libraw_data_t*);
+    using FnLibRawRecycleDatastream  = void (__cdecl*)(libraw_data_t*);
     using FnLibRawClose              = void (__cdecl*)(libraw_data_t*);
     using FnLibRawStrError           = const char* (__cdecl*)(int errorcode);
 
     struct LibRawApi {
         HMODULE hMod = nullptr;
-        FnLibRawInit            init = nullptr;
-        FnLibRawOpenWFile       open_wfile = nullptr;
-        FnLibRawOpenBuffer      open_buffer = nullptr;
-        FnLibRawAdjustSizesInfo adjust_sizes_info_only = nullptr;
-        FnLibRawUnpack          unpack = nullptr;
-        FnLibRawDcrawProcess    dcraw_process = nullptr;
-        FnLibRawMakeMemImage    make_mem_image = nullptr;
-        FnLibRawUnpackThumb     unpack_thumb = nullptr;
-        FnLibRawMakeMemThumb    make_mem_thumb = nullptr;
-        FnLibRawClearMem        clear_mem = nullptr;
-        FnLibRawClose           close = nullptr;
-        FnLibRawStrError        strerror = nullptr;
+        FnLibRawInit              init = nullptr;
+        FnLibRawOpenWFile         open_wfile = nullptr;
+        FnLibRawOpenBuffer        open_buffer = nullptr;
+        FnLibRawAdjustSizesInfo   adjust_sizes_info_only = nullptr;
+        FnLibRawUnpack            unpack = nullptr;
+        FnLibRawDcrawProcess      dcraw_process = nullptr;
+        FnLibRawMakeMemImage      make_mem_image = nullptr;
+        FnLibRawUnpackThumb       unpack_thumb = nullptr;
+        FnLibRawMakeMemThumb      make_mem_thumb = nullptr;
+        FnLibRawClearMem          clear_mem = nullptr;
+        FnLibRawFreeImage         free_image = nullptr;          // optional
+        FnLibRawRecycleDatastream recycle_datastream = nullptr;  // optional
+        FnLibRawClose             close = nullptr;
+        FnLibRawStrError          strerror = nullptr;
     };
 
     LibRawApi g_lr;
@@ -108,6 +112,26 @@ namespace {
     void* g_origDecodeRaw = nullptr;
     uintptr_t g_addrYtImageResize = 0;
     uintptr_t g_addrYtByteBufferResize = 0;
+
+    INIT_ONCE g_rawDecodeCsOnce = INIT_ONCE_STATIC_INIT;
+    CRITICAL_SECTION g_rawDecodeCs;
+
+    BOOL CALLBACK InitRawDecodeCs(PINIT_ONCE, PVOID, PVOID*) {
+        InitializeCriticalSection(&g_rawDecodeCs);
+        return TRUE;
+    }
+
+    struct ScopedRawDecodeLock {
+        ScopedRawDecodeLock() {
+            InitOnceExecuteOnce(&g_rawDecodeCsOnce, InitRawDecodeCs, nullptr, nullptr);
+            EnterCriticalSection(&g_rawDecodeCs);
+        }
+        ~ScopedRawDecodeLock() {
+            LeaveCriticalSection(&g_rawDecodeCs);
+        }
+        ScopedRawDecodeLock(const ScopedRawDecodeLock&) = delete;
+        ScopedRawDecodeLock& operator=(const ScopedRawDecodeLock&) = delete;
+    };
 
     struct RawConfig {
         bool useCameraWB = true;
@@ -117,6 +141,7 @@ namespace {
         float waveletDenoise = 0.0f;
         int demosaicQuality = 2;
         bool halfSize = false;
+        bool previewHalfSize = true;
         bool lensCorrection = true;
         bool lensVignetting = true;
         bool lensAutoScale = true;
@@ -172,6 +197,7 @@ namespace {
         if (cfg.demosaicQuality < 0) cfg.demosaicQuality = 0;
         if (cfg.demosaicQuality > 12) cfg.demosaicQuality = 12;
         cfg.halfSize = GetPrivateProfileIntW(L"Raw", L"HalfSize", 0, ini.c_str()) != 0;
+        cfg.previewHalfSize = GetPrivateProfileIntW(L"Raw", L"PreviewHalfSize", 1, ini.c_str()) != 0;
         cfg.lensCorrection = GetPrivateProfileIntW(L"Raw", L"LensCorrection", 1, ini.c_str()) != 0;
         cfg.lensVignetting = GetPrivateProfileIntW(L"Raw", L"LensVignetting", 1, ini.c_str()) != 0;
         cfg.lensAutoScale = GetPrivateProfileIntW(L"Raw", L"LensAutoScale", 1, ini.c_str()) != 0;
@@ -256,6 +282,9 @@ namespace {
         ok &= ResolveProc(hMod, "libraw_dcraw_clear_mem", api.clear_mem);
         ok &= ResolveProc(hMod, "libraw_close", api.close);
         ok &= ResolveProc(hMod, "libraw_strerror", api.strerror);
+        // Optional memory-trim helpers (present in LibRaw 0.22.3)
+        api.free_image = reinterpret_cast<FnLibRawFreeImage>(GetProcAddress(hMod, "libraw_free_image"));
+        api.recycle_datastream = reinterpret_cast<FnLibRawRecycleDatastream>(GetProcAddress(hMod, "libraw_recycle_datastream"));
 
         if (!ok) {
             FreeLibrary(hMod);
@@ -446,51 +475,158 @@ namespace {
             return kRawResultCancelled;
         }
 
-        const RawConfig cfg = LoadRawConfig();
-        lr->params.use_camera_wb = cfg.useCameraWB ? 1 : 0;
-        lr->params.use_auto_wb = cfg.useCameraWB ? 0 : 1;
-        lr->params.output_color = 1; // sRGB
-        lr->params.output_bps = 8;
-        lr->params.gamm[0] = 1.0 / 2.4;
-        lr->params.gamm[1] = 12.92;
-        lr->params.no_auto_bright = cfg.autoBright ? 0 : 1;
-        lr->params.highlight = cfg.highlightMode;
-        lr->params.fbdd_noiserd = cfg.fbddNoiseReduction;
-        lr->params.threshold = cfg.waveletDenoise;
-        lr->params.user_qual = cfg.demosaicQuality;
-        lr->params.half_size = cfg.halfSize ? 1 : 0;
-
-        const ULONGLONG t0 = GetTickCount64();
-        int rc = g_lr.unpack(lr);
-        if (rc != LIBRAW_SUCCESS) {
-            LogPrintf("ERROR: LibRaw unpack failed (%s) for \"%s\"", SafeStrError(rc), fileCStr);
-            g_lr.close(lr);
-            return kRawResultError;
-        }
+        // Serialize heavy full-RAW decodes so concurrent Picasa worker threads do not exhaust
+        // the 32-bit 2 GB virtual address space inside libraw_dcraw_process().
+        ScopedRawDecodeLock decodeLock;
         if (params->cancelFlag != 0) {
             g_lr.close(lr);
             return kRawResultCancelled;
         }
 
-        rc = g_lr.dcraw_process(lr);
-        if (rc != LIBRAW_SUCCESS) {
-            LogPrintf("ERROR: LibRaw dcraw_process failed (%s) for \"%s\"", SafeStrError(rc), fileCStr);
+        const RawConfig cfg = LoadRawConfig();
+        const int rawMaxDim = (finalW > finalH) ? finalW : finalH;
+        const uint64_t rawPixels = static_cast<uint64_t>(finalW > 0 ? finalW : 0) *
+                                   static_cast<uint64_t>(finalH > 0 ? finalH : 0);
+        bool useHalfSize = cfg.halfSize ||
+            (cfg.previewHalfSize && arg1 > 0 && (rawMaxDim >= arg1 * 2 || rawPixels > 12000000ULL));
+
+        auto openFreshLibRaw = [&]() -> libraw_data_t* {
+            libraw_data_t* fresh = g_lr.init(0);
+            if (!fresh) return nullptr;
+            int rcOpen = LIBRAW_FILE_UNSUPPORTED;
+            if (params->stream->memBuf != nullptr && params->stream->memSize > 0) {
+                rcOpen = g_lr.open_buffer(fresh, params->stream->memBuf, params->stream->memSize);
+            } else if (fileCStr[0] != '\0') {
+                std::wstring widePath = Utf8OrAnsiToWide(fileCStr);
+                if (!widePath.empty()) {
+                    rcOpen = g_lr.open_wfile(fresh, widePath.c_str());
+                }
+            }
+            if (rcOpen != LIBRAW_SUCCESS) {
+                g_lr.close(fresh);
+                return nullptr;
+            }
+            return fresh;
+        };
+
+        auto runProcessPass = [&](libraw_data_t* handle, bool halfSize, int fbddMode, int demosaicQual,
+                                  libraw_processed_image_t*& outImg, int& outErrCode, const char*& outStage) -> bool {
+            outImg = nullptr;
+            outErrCode = LIBRAW_SUCCESS;
+            outStage = "";
+
+            handle->params.use_camera_wb = cfg.useCameraWB ? 1 : 0;
+            handle->params.use_auto_wb = cfg.useCameraWB ? 0 : 1;
+            handle->params.output_color = 1; // sRGB
+            handle->params.output_bps = 8;
+            handle->params.gamm[0] = 1.0 / 2.4;
+            handle->params.gamm[1] = 12.92;
+            handle->params.no_auto_bright = cfg.autoBright ? 0 : 1;
+            handle->params.highlight = cfg.highlightMode;
+            handle->params.fbdd_noiserd = fbddMode;
+            handle->params.threshold = cfg.waveletDenoise;
+            handle->params.user_qual = demosaicQual;
+            handle->params.half_size = halfSize ? 1 : 0;
+
+            int rc = g_lr.unpack(handle);
+            if (rc != LIBRAW_SUCCESS) {
+                outErrCode = rc;
+                outStage = "unpack";
+                return false;
+            }
+            if (params->cancelFlag != 0) {
+                outErrCode = kRawResultCancelled;
+                outStage = "cancelled";
+                return false;
+            }
+
+            rc = g_lr.dcraw_process(handle);
+            if (rc != LIBRAW_SUCCESS) {
+                outErrCode = rc;
+                outStage = "dcraw_process";
+                return false;
+            }
+
+            int memErr = 0;
+            libraw_processed_image_t* memImg = g_lr.make_mem_image(handle, &memErr);
+            if (!memImg || memImg->type != LIBRAW_IMAGE_BITMAP || memImg->bits != 8 ||
+                (memImg->colors != 3 && memImg->colors != 1) || memImg->width == 0 || memImg->height == 0) {
+                if (memImg) g_lr.clear_mem(memImg);
+                outErrCode = (memErr != 0) ? memErr : LIBRAW_UNSUFFICIENT_MEMORY;
+                outStage = "make_mem_image";
+                return false;
+            }
+
+            // Release LibRaw's large 16-bit scratch image BEFORE Picasa allocates ytImage.
+            if (g_lr.free_image) g_lr.free_image(handle);
+            if (g_lr.recycle_datastream) g_lr.recycle_datastream(handle);
+
+            outImg = memImg;
+            return true;
+        };
+
+        // Disable FBDD's extra 16-bit buffer for half-size previews (2x2 binning already averages noise)
+        // and for >28 MP full-res RAWs where peak RAM can exceed the 32-bit address space.
+        const int effectiveFbdd = (useHalfSize || rawPixels > 28000000ULL) ? 0 : cfg.fbddNoiseReduction;
+        const int effectiveQual = cfg.demosaicQuality;
+
+        const ULONGLONG t0 = GetTickCount64();
+        libraw_processed_image_t* img = nullptr;
+        int failCode = LIBRAW_SUCCESS;
+        const char* failStage = "";
+
+        bool ok = runProcessPass(lr, useHalfSize, effectiveFbdd, effectiveQual, img, failCode, failStage);
+        if (!ok && failCode == kRawResultCancelled) {
+            g_lr.close(lr);
+            return kRawResultCancelled;
+        }
+
+        // Automatic OOM fallback: close and retry once with half_size=1, fbdd=0, linear demosaic.
+        if (!ok && failCode == LIBRAW_UNSUFFICIENT_MEMORY && !useHalfSize) {
+            LogPrintf("LibRaw: OOM (%s) on \"%s\" (%dx%d) -> retrying with half_size=1",
+                failStage, fileCStr, finalW, finalH);
+            g_lr.close(lr);
+            lr = openFreshLibRaw();
+            if (!lr) {
+                LogPrintf("ERROR: LibRaw reopen failed during OOM retry for \"%s\"", fileCStr);
+                return kRawResultError;
+            }
+            useHalfSize = true;
+            ok = runProcessPass(lr, true, 0, 0, img, failCode, failStage);
+            if (!ok && failCode == kRawResultCancelled) {
+                g_lr.close(lr);
+                return kRawResultCancelled;
+            }
+        }
+
+        if (!ok || !img) {
+            LogPrintf("ERROR: LibRaw %s failed (%s) for \"%s\"", failStage, SafeStrError(failCode), fileCStr);
             g_lr.close(lr);
             return kRawResultError;
         }
 
-        int memErr = 0;
-        libraw_processed_image_t* img = g_lr.make_mem_image(lr, &memErr);
-        if (!img || img->type != LIBRAW_IMAGE_BITMAP || img->bits != 8 ||
-            (img->colors != 3 && img->colors != 1) || img->width == 0 || img->height == 0) {
-            LogPrintf("ERROR: LibRaw make_mem_image failed (err=%d) for \"%s\"", memErr, fileCStr);
-            if (img) g_lr.clear_mem(img);
+        int resizeRc = CallYtImageResize(&params->outImg, img->width, img->height);
+        if ((resizeRc != 0 || params->outImg.pixels == nullptr || params->outImg.stride < img->width) && !useHalfSize) {
+            LogPrintf("LibRaw: ytImage_Resize(%ux%u) failed on \"%s\" -> retrying with half_size=1",
+                static_cast<unsigned>(img->width), static_cast<unsigned>(img->height), fileCStr);
+            g_lr.clear_mem(img);
+            img = nullptr;
             g_lr.close(lr);
-            return kRawResultError;
+            lr = openFreshLibRaw();
+            if (!lr) {
+                return kRawResultError;
+            }
+            useHalfSize = true;
+            if (!runProcessPass(lr, true, 0, 0, img, failCode, failStage) || !img) {
+                LogPrintf("ERROR: LibRaw half-size retry %s failed (%s) for \"%s\"",
+                    failStage, SafeStrError(failCode), fileCStr);
+                g_lr.close(lr);
+                return (failCode == kRawResultCancelled) ? kRawResultCancelled : kRawResultError;
+            }
+            resizeRc = CallYtImageResize(&params->outImg, img->width, img->height);
         }
 
-        if (CallYtImageResize(&params->outImg, img->width, img->height) != 0 ||
-            params->outImg.pixels == nullptr || params->outImg.stride < img->width) {
+        if (resizeRc != 0 || params->outImg.pixels == nullptr || params->outImg.stride < img->width) {
             LogPrintf("ERROR: ytImage_Resize(%ux%u) failed for \"%s\"",
                 static_cast<unsigned>(img->width), static_cast<unsigned>(img->height), fileCStr);
             g_lr.clear_mem(img);
@@ -543,14 +679,22 @@ namespace {
             }
         }
 
-        if (outW) *outW = static_cast<int>(w);
-        if (outH) *outH = static_cast<int>(h);
+        // Preserve true full-resolution dimensions in Properties/aspect ratio when decoded at half size.
+        if (useHalfSize) {
+            if (outW) *outW = finalW;
+            if (outH) *outH = finalH;
+        } else {
+            if (outW) *outW = static_cast<int>(w);
+            if (outH) *outH = static_cast<int>(h);
+        }
 
         const ULONGLONG elapsedMs = GetTickCount64() - t0;
-        LogVerbosePrintf("LibRaw decoded \"%s\" -> %ux%u in %llums (make=\"%s\" model=\"%s\")",
+        LogVerbosePrintf("LibRaw decoded \"%s\" -> %ux%u (half=%d arg1=%d) in %llums (make=\"%s\" model=\"%s\")",
             fileCStr,
             static_cast<unsigned>(w),
             static_cast<unsigned>(h),
+            useHalfSize ? 1 : 0,
+            arg1,
             static_cast<unsigned long long>(elapsedMs),
             lr->idata.make,
             lr->idata.model);

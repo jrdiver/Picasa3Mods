@@ -174,6 +174,8 @@ namespace {
             "DemosaicQuality=2\r\n"
             "; 1 = faster half-size RAW decode, 0 = full resolution\r\n"
             "HalfSize=0\r\n"
+            "; 1 = fast half-size decode for thumbnails/edit previews (full-res kept for export/100% zoom)\r\n"
+            "PreviewHalfSize=1\r\n"
             "; 1 = apply DNG OpcodeList3 or Lensfun XML lens corrections (mods\\raw\\lensfun\\*.xml)\r\n"
             "LensCorrection=1\r\n"
             "; 1 = apply radial vignetting correction in linear light\r\n"
