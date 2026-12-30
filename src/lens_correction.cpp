@@ -201,6 +201,275 @@ namespace {
         return out;
     }
 
+    // --- Sony ARW embedded lens correction (tags 0x7032 / 0x7035 / 0x7037) ---
+    struct SonyArwCorrection {
+        bool hasAny = false;
+        bool hasVig = false;
+        bool hasCa = false;
+        bool hasDist = false;
+        int vigCount = 0;
+        int16_t vigKnots[16] = {};
+        int caCount = 0;
+        int16_t caRedKnots[16] = {};
+        int16_t caBlueKnots[16] = {};
+        int distCount = 0;
+        int16_t distKnots[16] = {};
+    };
+
+    struct TiffSource {
+        const uint8_t* mem = nullptr;
+        size_t memSize = 0;
+        HANDLE hFile = INVALID_HANDLE_VALUE;
+        uint64_t fileSize = 0;
+        bool bigEndian = false;
+
+        TiffSource(const uint8_t* buf, size_t bytes, const wchar_t* path) {
+            if (buf && bytes > 0) {
+                mem = buf;
+                memSize = bytes;
+                fileSize = bytes;
+            } else if (path && path[0] != L'\0') {
+                hFile = CreateFileW(
+                    path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (hFile != INVALID_HANDLE_VALUE) {
+                    LARGE_INTEGER li = {};
+                    if (GetFileSizeEx(hFile, &li) && li.QuadPart > 0) {
+                        fileSize = static_cast<uint64_t>(li.QuadPart);
+                    } else {
+                        CloseHandle(hFile);
+                        hFile = INVALID_HANDLE_VALUE;
+                    }
+                }
+            }
+        }
+
+        ~TiffSource() {
+            if (hFile != INVALID_HANDLE_VALUE) {
+                CloseHandle(hFile);
+                hFile = INVALID_HANDLE_VALUE;
+            }
+        }
+
+        TiffSource(const TiffSource&) = delete;
+        TiffSource& operator=(const TiffSource&) = delete;
+
+        bool IsOpen() const {
+            return (mem != nullptr && memSize >= 8) || (hFile != INVALID_HANDLE_VALUE && fileSize >= 8);
+        }
+
+        bool ReadBytes(uint64_t offset, void* outBuf, size_t len) const {
+            if (len == 0) return true;
+            if (offset > fileSize || len > fileSize - offset) return false;
+            if (mem) {
+                std::memcpy(outBuf, mem + static_cast<size_t>(offset), len);
+                return true;
+            }
+            if (hFile == INVALID_HANDLE_VALUE || len > 0x7FFFFFFFu) return false;
+            LARGE_INTEGER li = {};
+            li.QuadPart = static_cast<LONGLONG>(offset);
+            if (!SetFilePointerEx(hFile, li, nullptr, FILE_BEGIN)) return false;
+            DWORD got = 0;
+            if (!ReadFile(hFile, outBuf, static_cast<DWORD>(len), &got, nullptr)) return false;
+            return got == static_cast<DWORD>(len);
+        }
+
+        uint16_t DecodeU16(const uint8_t* p) const {
+            return bigEndian
+                ? static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1])
+                : static_cast<uint16_t>(static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8));
+        }
+
+        uint32_t DecodeU32(const uint8_t* p) const {
+            return bigEndian
+                ? ((static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
+                   (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]))
+                : (static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+                   (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24));
+        }
+
+        bool ReadI16Array(uint64_t offset, uint32_t count, int16_t* outVals, uint32_t maxCount) const {
+            if (count == 0 || count > maxCount) return false;
+            uint8_t buf[68] = {};
+            const size_t bytes = static_cast<size_t>(count) * 2;
+            if (bytes > sizeof(buf)) return false;
+            if (!ReadBytes(offset, buf, bytes)) return false;
+            for (uint32_t i = 0; i < count; ++i) {
+                outVals[i] = static_cast<int16_t>(DecodeU16(buf + i * 2));
+            }
+            return true;
+        }
+    };
+
+    bool ContainsCaseInsensitive(const char* haystack, const char* needle) {
+        if (!haystack || !needle || !needle[0]) return false;
+        const size_t nLen = std::strlen(needle);
+        for (const char* p = haystack; *p != '\0'; ++p) {
+            bool match = true;
+            for (size_t i = 0; i < nLen; ++i) {
+                if (p[i] == '\0' ||
+                    std::tolower(static_cast<unsigned char>(p[i])) !=
+                    std::tolower(static_cast<unsigned char>(needle[i]))) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) return true;
+        }
+        return false;
+    }
+
+    SonyArwCorrection ParseSonyArwCorrection(const libraw_data_t* lr, const LensCorrectionOptions& opts) {
+        SonyArwCorrection out;
+        if (!lr || !ContainsCaseInsensitive(lr->idata.make, "sony")) {
+            return out;
+        }
+        if ((!opts.rawMemBuf || opts.rawMemBytes < 8) && (!opts.rawFilePath || opts.rawFilePath[0] == L'\0')) {
+            return out;
+        }
+
+        TiffSource src(opts.rawMemBuf, opts.rawMemBytes, opts.rawFilePath);
+        if (!src.IsOpen()) return out;
+
+        uint8_t hdr[8] = {};
+        if (!src.ReadBytes(0, hdr, 8)) return out;
+        if (hdr[0] == 'I' && hdr[1] == 'I') {
+            src.bigEndian = false;
+        } else if (hdr[0] == 'M' && hdr[1] == 'M') {
+            src.bigEndian = true;
+        } else {
+            return out;
+        }
+        if (src.DecodeU16(hdr + 2) != 42) return out;
+
+        const uint32_t ifd0 = src.DecodeU32(hdr + 4);
+        if (ifd0 < 8 || ifd0 >= src.fileSize) return out;
+
+        std::vector<uint64_t> queue;
+        std::vector<uint64_t> visited;
+        queue.reserve(16);
+        visited.reserve(16);
+
+        auto enqueueIfd = [&](uint64_t off) {
+            if (off < 8 || off + 2 > src.fileSize || visited.size() >= 12) return;
+            for (uint64_t v : visited) {
+                if (v == off) return;
+            }
+            visited.push_back(off);
+            queue.push_back(off);
+        };
+
+        enqueueIfd(ifd0);
+
+        size_t qIdx = 0;
+        while (qIdx < queue.size()) {
+            const uint64_t ifdOff = queue[qIdx++];
+            uint8_t countBuf[2] = {};
+            if (!src.ReadBytes(ifdOff, countBuf, 2)) continue;
+            const uint16_t entryCount = src.DecodeU16(countBuf);
+            if (entryCount == 0 || entryCount > 512) continue;
+
+            const size_t tableBytes = static_cast<size_t>(entryCount) * 12;
+            std::vector<uint8_t> table(tableBytes);
+            if (!src.ReadBytes(ifdOff + 2, table.data(), tableBytes)) continue;
+
+            for (uint16_t i = 0; i < entryCount; ++i) {
+                const uint8_t* ent = table.data() + static_cast<size_t>(i) * 12;
+                const uint16_t tag = src.DecodeU16(ent);
+                const uint16_t type = src.DecodeU16(ent + 2);
+                const uint32_t count = src.DecodeU32(ent + 4);
+                const uint32_t valOff = src.DecodeU32(ent + 8);
+
+                if (tag == 0x8769 && count == 1 && (type == 4 || type == 13)) {
+                    enqueueIfd(valOff);
+                } else if (tag == 0x014A && (type == 4 || type == 13) && count >= 1 && count <= 16) {
+                    if (count == 1) {
+                        enqueueIfd(valOff);
+                    } else {
+                        uint8_t subBuf[64] = {};
+                        const size_t subBytes = static_cast<size_t>(count) * 4;
+                        if (src.ReadBytes(valOff, subBuf, subBytes)) {
+                            for (uint32_t s = 0; s < count; ++s) {
+                                enqueueIfd(src.DecodeU32(subBuf + s * 4));
+                            }
+                        }
+                    }
+                } else if (tag == 0x7032 && !out.hasVig && (type == 8 || type == 3) && count >= 3 && count <= 17) {
+                    int16_t vals[17] = {};
+                    if (src.ReadI16Array(valOff, count, vals, 17)) {
+                        const int n = vals[0];
+                        if (n >= 2 && n <= 16 && static_cast<uint32_t>(n) <= count - 1) {
+                            bool anyNonZero = false;
+                            for (int k = 0; k < n; ++k) {
+                                out.vigKnots[k] = vals[k + 1];
+                                if (vals[k + 1] != 0) anyNonZero = true;
+                            }
+                            if (anyNonZero) {
+                                out.vigCount = n;
+                                out.hasVig = true;
+                                out.hasAny = true;
+                            }
+                        }
+                    }
+                } else if (tag == 0x7035 && !out.hasCa && (type == 8 || type == 3) && count >= 5 && count <= 33) {
+                    int16_t vals[33] = {};
+                    if (src.ReadI16Array(valOff, count, vals, 33)) {
+                        const int total = vals[0];
+                        if (total >= 4 && total <= 32 && (total % 2) == 0 && static_cast<uint32_t>(total) <= count - 1) {
+                            const int n = total / 2;
+                            bool anyNonZero = false;
+                            for (int k = 0; k < n; ++k) {
+                                out.caRedKnots[k] = vals[1 + k];
+                                out.caBlueKnots[k] = vals[1 + n + k];
+                                if (out.caRedKnots[k] != 0 || out.caBlueKnots[k] != 0) anyNonZero = true;
+                            }
+                            if (anyNonZero) {
+                                out.caCount = n;
+                                out.hasCa = true;
+                                out.hasAny = true;
+                            }
+                        }
+                    }
+                } else if (tag == 0x7037 && !out.hasDist && (type == 8 || type == 3) && count >= 3 && count <= 17) {
+                    int16_t vals[17] = {};
+                    if (src.ReadI16Array(valOff, count, vals, 17)) {
+                        const int n = vals[0];
+                        if (n >= 2 && n <= 16 && static_cast<uint32_t>(n) <= count - 1) {
+                            bool anyNonZero = false;
+                            for (int k = 0; k < n; ++k) {
+                                out.distKnots[k] = vals[k + 1];
+                                if (vals[k + 1] != 0) anyNonZero = true;
+                            }
+                            if (anyNonZero) {
+                                out.distCount = n;
+                                out.hasDist = true;
+                                out.hasAny = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            uint8_t nextBuf[4] = {};
+            if (src.ReadBytes(ifdOff + 2 + tableBytes, nextBuf, 4)) {
+                const uint32_t nextOff = src.DecodeU32(nextBuf);
+                if (nextOff != 0) enqueueIfd(nextOff);
+            }
+        }
+        return out;
+    }
+
+    inline double EvalSonyKnots(const int16_t* knots, int n, double rho) {
+        if (!knots || n <= 0) return 0.0;
+        if (n == 1) return static_cast<double>(knots[0]);
+        const double r = std::clamp(rho, 0.0, 1.0);
+        const double pos = r * static_cast<double>(n - 1);
+        int i0 = static_cast<int>(pos);
+        if (i0 >= n - 1) return static_cast<double>(knots[n - 1]);
+        const double t = pos - static_cast<double>(i0);
+        return static_cast<double>(knots[i0]) + (static_cast<double>(knots[i0 + 1]) - static_cast<double>(knots[i0])) * t;
+    }
+
     // --- Lensfun XML profile structures & zero-dependency parser ---
     enum class LfDistModel { None, PtLens, Poly3, Poly5 };
     enum class LfTcaModel  { None, Linear, Poly3 };
@@ -266,15 +535,22 @@ namespace {
 
     std::string NormalizeAlnum(const std::string& s) {
         std::string out;
-        out.reserve(s.size());
+        out.reserve(s.size() + 8);
         bool prevSpace = true;
+        int prevKind = 0; // 0=none, 1=alpha, 2=digit
         for (unsigned char ch : s) {
             if (std::isalnum(ch)) {
+                const int kind = std::isdigit(ch) ? 2 : 1;
+                if (!prevSpace && prevKind != 0 && prevKind != kind) {
+                    out.push_back(' ');
+                }
                 out.push_back(static_cast<char>(std::tolower(ch)));
                 prevSpace = false;
+                prevKind = kind;
             } else if (!prevSpace) {
                 out.push_back(' ');
                 prevSpace = true;
+                prevKind = 0;
             }
         }
         if (!out.empty() && out.back() == ' ') out.pop_back();
@@ -488,20 +764,32 @@ namespace {
         return TRUE;
     }
 
-    const LfLensProfile* FindBestLensfunProfile(const libraw_data_t* lr) {
-        if (!lr || g_lfProfiles.empty()) return nullptr;
-        std::string lensName = lr->lens.Lens;
-        if (lensName.empty()) lensName = lr->lens.makernotes.Lens;
-        if (lensName.empty()) return nullptr;
+    std::vector<std::string> FilterLensMatchTokens(const std::vector<std::string>& toks) {
+        static const char* const kIgnored[] = {
+            "f", "mm", "sony", "olympus", "om", "digital", "solutions",
+            "canon", "nikon", "fujifilm", "panasonic", "lumix", "leica"
+        };
+        std::vector<std::string> out;
+        out.reserve(toks.size());
+        for (const auto& t : toks) {
+            bool skip = false;
+            for (const char* ig : kIgnored) {
+                if (t == ig) {
+                    skip = true;
+                    break;
+                }
+            }
+            if (!skip) out.push_back(t);
+        }
+        return out;
+    }
 
-        const std::string normQuery = NormalizeAlnum(lensName);
+    const LfLensProfile* MatchLensfunByQuery(const std::string& queryName, const std::string& normMake) {
+        if (queryName.empty() || g_lfProfiles.empty()) return nullptr;
+        const std::string normQuery = NormalizeAlnum(queryName);
         if (normQuery.empty()) return nullptr;
-        const std::vector<std::string> qTokens = SplitTokens(normQuery);
+        const std::vector<std::string> qTokens = FilterLensMatchTokens(SplitTokens(normQuery));
         if (qTokens.empty()) return nullptr;
-
-        std::string makeHint = lr->lens.LensMake;
-        if (makeHint.empty()) makeHint = lr->idata.make;
-        const std::string normMake = NormalizeAlnum(makeHint);
 
         const LfLensProfile* best = nullptr;
         double bestScore = 0.0;
@@ -511,9 +799,12 @@ namespace {
                 return &p;
             }
 
+            const std::vector<std::string> pTokens = FilterLensMatchTokens(p.modelTokens);
+            if (pTokens.empty()) continue;
+
             size_t matches = 0;
             for (const auto& qt : qTokens) {
-                for (const auto& pt : p.modelTokens) {
+                for (const auto& pt : pTokens) {
                     if (qt == pt) {
                         ++matches;
                         break;
@@ -522,7 +813,7 @@ namespace {
             }
             if (matches < 2) continue;
 
-            double denom = static_cast<double>(std::max(qTokens.size(), p.modelTokens.size()));
+            double denom = static_cast<double>(std::max(qTokens.size(), pTokens.size()));
             double overlap = static_cast<double>(matches) / denom;
             if (overlap < 0.65) continue;
 
@@ -537,6 +828,25 @@ namespace {
             }
         }
         return best;
+    }
+
+    const LfLensProfile* FindBestLensfunProfile(const libraw_data_t* lr) {
+        if (!lr || g_lfProfiles.empty()) return nullptr;
+        std::string lensName = lr->lens.Lens;
+        if (lensName.empty()) lensName = lr->lens.makernotes.Lens;
+
+        std::string makeHint = lr->lens.LensMake;
+        if (makeHint.empty()) makeHint = lr->idata.make;
+        const std::string normMake = NormalizeAlnum(makeHint);
+
+        if (const LfLensProfile* prof = MatchLensfunByQuery(lensName, normMake)) {
+            return prof;
+        }
+        // Fallback to camera model for fixed-lens compacts (e.g., Sony RX100 / ZV-1).
+        if (lr->idata.model[0] != '\0') {
+            return MatchLensfunByQuery(lr->idata.model, normMake);
+        }
+        return nullptr;
     }
 
     bool InterpolateDist(const std::vector<LfDistEntry>& entries, double focal, LfDistEntry& out) {
@@ -666,7 +976,7 @@ namespace {
     }
 
     // --- Unified correction job executed in parallel across row bands ---
-    enum class CorrSource { None, DngOpcode3, Lensfun };
+    enum class CorrSource { None, DngOpcode3, SonyArw, Lensfun };
 
     struct ResolvedJob {
         CorrSource source = CorrSource::None;
@@ -681,6 +991,7 @@ namespace {
         double autoScale = 1.0;
 
         DngCorrection dng;
+        SonyArwCorrection sony;
         LfDistEntry lfDist;
         LfTcaEntry lfTca;
         LfVigEntry lfVig;
@@ -795,6 +1106,43 @@ namespace {
         return std::clamp(neededScale, 1.0, 1.25);
     }
 
+    double ComputeSonyRefHalfDiag(double W, double H) {
+        const double longSide = std::max(W, H);
+        const double shortSide = std::min(W, H);
+        // Sony defines normalized radius against the 3:2 sensor half-diagonal even for 16:9 crops.
+        const double refShort = std::max(shortSide, longSide * (2.0 / 3.0));
+        return 0.5 * std::hypot(longSide, refShort);
+    }
+
+    double ComputeSonyAutoScale(const ResolvedJob& job) {
+        if (!job.sony.hasDist) return 1.0;
+        const double W = static_cast<double>(job.width);
+        const double H = static_cast<double>(job.height);
+        const double cx = (W - 1.0) * 0.5;
+        const double cy = (H - 1.0) * 0.5;
+        const double rMax = ComputeSonyRefHalfDiag(W, H);
+        if (rMax <= 1.0) return 1.0;
+
+        double neededScale = 1.0;
+        auto checkPt = [&](double ox, double oy) {
+            const double r = std::hypot(ox - cx, oy - cy);
+            const double rho = r / rMax;
+            const double distScale = 1.0 + EvalSonyKnots(job.sony.distKnots, job.sony.distCount, rho) / 16384.0;
+            if (distScale > neededScale) {
+                neededScale = distScale;
+            }
+        };
+
+        for (int i = 0; i <= 16; ++i) {
+            const double t = static_cast<double>(i) / 16.0;
+            checkPt(t * (W - 1.0), 0.0);
+            checkPt(t * (W - 1.0), H - 1.0);
+            checkPt(0.0, t * (H - 1.0));
+            checkPt(W - 1.0, t * (H - 1.0));
+        }
+        return std::clamp(neededScale, 1.0, 1.25);
+    }
+
     void RenderSlice(const ResolvedJob& job, uint32_t yStart, uint32_t yEnd) {
         const uint32_t W = job.width;
         const uint32_t H = job.height;
@@ -864,6 +1212,68 @@ namespace {
                         const double* k = job.dng.vig.k;
                         double gainD = 1.0 + r2 * (k[0] + r2 * (k[1] + r2 * (k[2] + r2 * (k[3] + r2 * k[4]))));
                         float gain = static_cast<float>(std::clamp(gainD, 0.25, 4.0));
+                        ApplyVignetteGainRgb(rVal, gVal, bVal, gain);
+                    }
+
+                    dst[0] = bVal;
+                    dst[1] = gVal;
+                    dst[2] = rVal;
+                    dst[3] = 0xFF;
+                    dst += 4;
+                }
+            }
+            return;
+        }
+
+        if (job.source == CorrSource::SonyArw) {
+            const double cx = (Wd - 1.0) * 0.5;
+            const double cy = (Hd - 1.0) * 0.5;
+            const double rMax = ComputeSonyRefHalfDiag(Wd, Hd);
+            const bool doVig = job.enableVig && job.sony.hasVig && (rMax > 1.0);
+
+            for (uint32_t y = yStart; y < yEnd; ++y) {
+                uint8_t* dst = job.dst + static_cast<size_t>(y) * job.dstStride * 4;
+                const double dy = (static_cast<double>(y) - cy) / job.autoScale;
+
+                for (uint32_t x = 0; x < W; ++x) {
+                    const double dx = (static_cast<double>(x) - cx) / job.autoScale;
+                    const double r = std::hypot(dx, dy);
+                    const double rho = (rMax > 1.0) ? (r / rMax) : 0.0;
+
+                    const double distScale = job.sony.hasDist
+                        ? (1.0 + EvalSonyKnots(job.sony.distKnots, job.sony.distCount, rho) / 16384.0)
+                        : 1.0;
+
+                    uint8_t rVal = 0, gVal = 0, bVal = 0;
+                    if (job.sony.hasDist || job.sony.hasCa) {
+                        const double gx = cx + dx * distScale;
+                        const double gy = cy + dy * distScale;
+                        if (ch == 3 && job.sony.hasCa) {
+                            const double rScale = distScale * (1.0 + EvalSonyKnots(job.sony.caRedKnots, job.sony.caCount, rho) / 2097152.0);
+                            const double bScale = distScale * (1.0 + EvalSonyKnots(job.sony.caBlueKnots, job.sony.caCount, rho) / 2097152.0);
+                            rVal = SampleChannelBilinear(job.src, W, H, ch, 0, cx + dx * rScale, cy + dy * rScale);
+                            gVal = SampleChannelBilinear(job.src, W, H, ch, 1, gx, gy);
+                            bVal = SampleChannelBilinear(job.src, W, H, ch, 2, cx + dx * bScale, cy + dy * bScale);
+                        } else if (ch == 3) {
+                            rVal = SampleChannelBilinear(job.src, W, H, ch, 0, gx, gy);
+                            gVal = SampleChannelBilinear(job.src, W, H, ch, 1, gx, gy);
+                            bVal = SampleChannelBilinear(job.src, W, H, ch, 2, gx, gy);
+                        } else {
+                            rVal = gVal = bVal = SampleChannelBilinear(job.src, W, H, ch, 0, gx, gy);
+                        }
+                    } else {
+                        const uint8_t* p = job.src + (static_cast<size_t>(y) * W + x) * ch;
+                        if (ch == 3) {
+                            rVal = p[0]; gVal = p[1]; bVal = p[2];
+                        } else {
+                            rVal = gVal = bVal = p[0];
+                        }
+                    }
+
+                    if (doVig) {
+                        const double v = EvalSonyKnots(job.sony.vigKnots, job.sony.vigCount, rho);
+                        const double ev = std::exp2(v / 8192.0 - 1.0) - 0.5;
+                        const float gain = static_cast<float>(std::clamp(std::exp2(ev), 0.5, 4.0));
                         ApplyVignetteGainRgb(rVal, gVal, bVal, gain);
                     }
 
@@ -1044,24 +1454,36 @@ bool ApplyLensCorrectionToYtImage(
         job.dng = dng;
         profileLabel = "DNG-OpcodeList3";
     } else {
-        // Priority 2: Lensfun XML database in <Picasa3>\mods\raw\lensfun (if present)
-        InitOnceExecuteOnce(&g_lfOnce, InitLensfunDb, nullptr, nullptr);
-        const LfLensProfile* prof = FindBestLensfunProfile(lr);
-        if (prof) {
-            const double focal = lr->other.focal_len;
-            const double aperture = lr->other.aperture;
-            job.hasLfDist = InterpolateDist(prof->dist, focal, job.lfDist);
-            job.hasLfTca = InterpolateTca(prof->tca, focal, job.lfTca);
-            job.hasLfVig = opts.enableVignetting && InterpolateVig(prof->vig, focal, aperture, job.lfVig);
-            if (job.hasLfDist || job.hasLfTca || job.hasLfVig) {
-                job.source = CorrSource::Lensfun;
-                job.autoScale = opts.autoScale ? ComputeLensfunAutoScale(job) : 1.0;
-                profileLabel = prof->model;
+        // Priority 2: Embedded Sony ARW SubIFD lens correction (0x7032 / 0x7035 / 0x7037)
+        SonyArwCorrection sony = ParseSonyArwCorrection(lr, opts);
+        if (sony.hasAny && (sony.hasDist || sony.hasCa || (opts.enableVignetting && sony.hasVig))) {
+            job.source = CorrSource::SonyArw;
+            job.sony = sony;
+            job.autoScale = opts.autoScale ? ComputeSonyAutoScale(job) : 1.0;
+            profileLabel = "Sony-ARW-SubIFD";
+        } else {
+            // Priority 3: Lensfun XML database in <Picasa3>\mods\raw\lensfun (if present)
+            InitOnceExecuteOnce(&g_lfOnce, InitLensfunDb, nullptr, nullptr);
+            const LfLensProfile* prof = FindBestLensfunProfile(lr);
+            if (prof) {
+                const double focal = lr->other.focal_len;
+                const double aperture = lr->other.aperture;
+                job.hasLfDist = InterpolateDist(prof->dist, focal, job.lfDist);
+                job.hasLfTca = InterpolateTca(prof->tca, focal, job.lfTca);
+                job.hasLfVig = opts.enableVignetting && InterpolateVig(prof->vig, focal, aperture, job.lfVig);
+                if (job.hasLfDist || job.hasLfTca || job.hasLfVig) {
+                    job.source = CorrSource::Lensfun;
+                    job.autoScale = opts.autoScale ? ComputeLensfunAutoScale(job) : 1.0;
+                    profileLabel = prof->model;
+                }
             }
         }
     }
 
     if (job.source == CorrSource::None) {
+        const char* lensLog = lr->lens.Lens[0] ? lr->lens.Lens : lr->lens.makernotes.Lens;
+        LogVerbosePrintf("LensCorr: none for make=\"%s\" model=\"%s\" lens=\"%s\"",
+            lr->idata.make, lr->idata.model, lensLog);
         return false;
     }
 
@@ -1069,13 +1491,29 @@ bool ApplyLensCorrectionToYtImage(
     DispatchParallel(job);
     const ULONGLONG ms = GetTickCount64() - t0;
 
+    const char* srcLabel = "Lensfun";
+    int distFlag = job.hasLfDist ? 1 : 0;
+    int tcaFlag = job.hasLfTca ? 1 : 0;
+    int vigFlag = job.hasLfVig ? 1 : 0;
+    if (job.source == CorrSource::DngOpcode3) {
+        srcLabel = "DNG";
+        distFlag = job.dng.warp.active ? 1 : 0;
+        tcaFlag = (job.dng.warp.numPlanes == 3) ? 1 : 0;
+        vigFlag = (job.enableVig && job.dng.vig.active) ? 1 : 0;
+    } else if (job.source == CorrSource::SonyArw) {
+        srcLabel = "Sony-ARW";
+        distFlag = job.sony.hasDist ? 1 : 0;
+        tcaFlag = job.sony.hasCa ? 1 : 0;
+        vigFlag = (job.enableVig && job.sony.hasVig) ? 1 : 0;
+    }
+
     LogVerbosePrintf("LensCorr: %s \"%s\" in %llums (dist=%d tca=%d vig=%d scale=%.3f)",
-        (job.source == CorrSource::DngOpcode3) ? "DNG" : "Lensfun",
+        srcLabel,
         profileLabel.c_str(),
         static_cast<unsigned long long>(ms),
-        (job.source == CorrSource::DngOpcode3) ? (job.dng.warp.active ? 1 : 0) : (job.hasLfDist ? 1 : 0),
-        (job.source == CorrSource::DngOpcode3) ? (job.dng.warp.numPlanes == 3 ? 1 : 0) : (job.hasLfTca ? 1 : 0),
-        (job.source == CorrSource::DngOpcode3) ? ((job.enableVig && job.dng.vig.active) ? 1 : 0) : (job.hasLfVig ? 1 : 0),
+        distFlag,
+        tcaFlag,
+        vigFlag,
         job.autoScale);
     return true;
 }

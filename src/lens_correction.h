@@ -11,6 +11,9 @@ struct LensCorrectionOptions {
     bool enable = true;
     bool enableVignetting = true;
     bool autoScale = true;
+    const wchar_t* rawFilePath = nullptr;
+    const uint8_t* rawMemBuf = nullptr;
+    size_t rawMemBytes = 0;
 };
 
 // Returns true if a lens correction (DNG OpcodeList3 or Lensfun XML profile) was found and

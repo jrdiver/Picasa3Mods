@@ -504,9 +504,9 @@ void PopulateStatus(HWND dlg) {
     int xmlCount = CountLensfunXmlFiles();
     wchar_t lensBuf[160] = {};
     if (xmlCount > 0) {
-        swprintf_s(lensBuf, L"DNG OpcodeList3 + %d Lensfun XML in mods\\raw\\lensfun\\", xmlCount);
+        swprintf_s(lensBuf, L"DNG + Sony ARW + %d Lensfun XML in mods\\raw\\lensfun\\", xmlCount);
     } else {
-        swprintf_s(lensBuf, L"DNG OpcodeList3 ready (no XML in mods\\raw\\lensfun\\)");
+        swprintf_s(lensBuf, L"DNG + Sony ARW ready (no XML in mods\\raw\\lensfun\\)");
     }
     SetDlgItemTextW(dlg, ID_STAT_LENS, lensBuf);
 
@@ -701,7 +701,7 @@ void BuildDialogControls(DialogState& st) {
     AddCtrl(st, 1, L"BUTTON", L"Radial vignetting (linear)", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 214, 358, 176, 20, ID_CHK_LENS_VIG);
     AddCtrl(st, 1, L"BUTTON", L"Auto-scale corners", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 398, 358, 166, 20, ID_CHK_LENS_AUTOSCALE);
     AddCtrl(st, 1, L"STATIC",
-        L"Applies embedded DNG OpcodeList3 automatically and Lensfun XML profiles in mods\\raw\\lensfun\\.",
+        L"Applies DNG OpcodeList3, Sony ARW embedded profiles, and Lensfun XML profiles in mods\\raw\\lensfun\\.",
         SS_LEFT, 0, 36, 386, 526, 32, 0);
 
     // --- Tab 2: Video Export ---

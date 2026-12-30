@@ -1285,6 +1285,10 @@ namespace {
         lensOpts.enable = cfg.lensCorrection;
         lensOpts.enableVignetting = cfg.lensVignetting;
         lensOpts.autoScale = cfg.lensAutoScale;
+        std::wstring lensWidePath = (fileCStr[0] != '\0') ? Utf8OrAnsiToWide(fileCStr) : L"";
+        lensOpts.rawFilePath = lensWidePath.empty() ? nullptr : lensWidePath.c_str();
+        lensOpts.rawMemBuf = params->stream->memBuf;
+        lensOpts.rawMemBytes = params->stream->memSize;
 
         const bool lensApplied = ApplyLensCorrectionToYtImage(
             lr, srcBase, w, h, srcChannels, dstBase, dstStride, lensOpts);

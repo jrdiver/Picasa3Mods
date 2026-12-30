@@ -4,7 +4,7 @@ Modernizes **Google Picasa 3.9.141.259** (32-bit) via a drop-in `winmm.dll` prox
 
 - **Modern Video Playback & Thumbnails**: Restores `.mp4`, `.mov`, `.m4v`, `.3gp`, `.3g2`, `.m2v`, `.webm`, `.mts`, `.m2ts`, `.flv`, `.ogv`, `.ogg` (including H.264 and H.265/HEVC) via portable 32-bit LAV Filters.
 - **Modern MP4 Movie Export**: Routes folder movie export through FFmpeg (H.264, HEVC, or stream copy) with live progress/cancel, trim & rotation support, timestamp preservation, and automatic square-pixel fixing for anamorphic video (e.g. 16:9 DVD rips).
-- **Modern RAW Decoding & Lens Corrections**: Replaces Picasa's 2013 `dcraw` with 64-bit out-of-process LibRaw in both `Picasa3.exe` and `PicasaPhotoViewer.exe` — fixing newer `.orf`/`.arw`/`.dng` files, adding `.ori`, `.cr3`, `.rwl`, `.iiq`, `.gpr`, `.fff`, and applying embedded DNG `OpcodeList3` or optional Lensfun XML lens profiles.
+- **Modern RAW Decoding & Lens Corrections**: Replaces Picasa's 2013 `dcraw` with 64-bit out-of-process LibRaw in both `Picasa3.exe` and `PicasaPhotoViewer.exe` — fixing newer `.orf`/`.arw`/`.dng` files, adding `.ori`, `.cr3`, `.rwl`, `.iiq`, `.gpr`, `.fff`, and applying embedded DNG `OpcodeList3`, Sony `.ARW` embedded lens profiles, or optional Lensfun XML lens profiles.
 - **`A:` / `B:` Drive Support**: Patches Picasa's hardcoded `C:`-onward drive enumerator so HDDs, network shares, or `subst` drives mapped to `A:` or `B:` appear in **Folder Manager** / **Add Folder to Picasa**.
 
 ## Tested Dependencies

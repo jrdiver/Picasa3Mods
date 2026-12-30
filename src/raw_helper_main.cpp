@@ -709,6 +709,9 @@ void HandleClientRequest(HANDLE hPipe) {
                         lensOpts.enable = lensCorr;
                         lensOpts.enableVignetting = lensVig;
                         lensOpts.autoScale = lensAutoScale;
+                        lensOpts.rawFilePath = path.empty() ? nullptr : path.c_str();
+                        lensOpts.rawMemBuf = static_cast<const uint8_t*>(inShm.view);
+                        lensOpts.rawMemBytes = static_cast<size_t>(req.inMemBytes);
 
                         const bool lensApplied = ApplyLensCorrectionToYtImage(
                             lr, img->data, w, h, img->colors, dstBase, w, lensOpts);
