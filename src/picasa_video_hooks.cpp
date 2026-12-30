@@ -19,6 +19,7 @@ namespace {
     constexpr uintptr_t kRva_QueueMovie              = 0x00192DC0; // VA 0x00592DC0
     constexpr uintptr_t kRva_ExtTypeTable            = 0x00933418; // VA 0x00D33418 (.data)
     constexpr uintptr_t kRva_ExportEventCheckSkip    = 0x00067AEB; // VA 0x00467AEB (je 0x467aff -> jmp 0x467aff)
+    constexpr uintptr_t kRva_EnumDrivesStartC        = 0x002DAC19; // VA 0x006DAC19 inside EnumDrivesByType (0x006DABF0)
 
     // FFmpeg movie export hook & patch targets
     constexpr uintptr_t kRva_ExportMovie             = 0x00067090; // VA 0x00467090 (__thiscall, ret 0xC)
@@ -37,6 +38,12 @@ namespace {
     constexpr uint8_t kSig_GetFileTypeFromFilename[8] = { 0x85, 0xD2, 0x74, 0x69, 0x80, 0x3A, 0x00, 0x74 };
     constexpr uint8_t kSig_QueueMovie[8]              = { 0x53, 0x55, 0x8B, 0x6C, 0x24, 0x0C, 0x56, 0x57 };
     constexpr uint8_t kSig_ExportEventCheckSkip[8]    = { 0x74, 0x12, 0x8B, 0x54, 0x24, 0x3C, 0x3B, 0xD0 };
+    constexpr uint8_t kSig_EnumDrivesStartC[18] = {
+        0x89, 0x44, 0x24, 0x30,                         // mov [esp+0x30], eax
+        0xB0, 0x43,                                     // mov al, 'C'
+        0xC7, 0x44, 0x24, 0x28, 0x04, 0x00, 0x00, 0x00, // mov dword [esp+0x28], 4 (1<<2)
+        0x88, 0x44, 0x24, 0x1B                          // mov [esp+0x1b], al
+    };
     constexpr uint8_t kSig_ExportMovie[8]             = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xC0, 0xB8, 0xF4 };
     constexpr uint8_t kSig_ExportQtBranch[14]         = { 0x83, 0xBC, 0x24, 0x84, 0x00, 0x00, 0x00, 0x09, 0x0F, 0x85, 0x8A, 0x00, 0x00, 0x00 };
     constexpr uint8_t kSig_QuickTimeExport[8]         = { 0x83, 0xEC, 0x34, 0x56, 0x33, 0xF6, 0x39, 0x35 };
@@ -437,6 +444,22 @@ bool InstallPicasaVideoHooks() {
         if (PatchCodeBytes("ExportEventCheckSkip", addrExpSkip, &jmpByte, 1)) {
             LogVerbosePrintf("Patched export event-check skip @ 0x%08X (74 12 -> EB 12)",
                 static_cast<unsigned>(addrExpSkip));
+        }
+    }
+
+    // Allow A: and B: drives in Folder Manager / Add Folder to Picasa:
+    // Picasa's EnumDrivesByType (0x006DABF0) hardcodes starting its GetLogicalDrives() loop
+    // at 'C' (bit 2). Starting at 'A' (bit 0) lets HDDs/network/subst drives on A:/B: appear
+    // while skipping unmapped bits immediately.
+    uintptr_t addrEnumDrives = base + kRva_EnumDrivesStartC;
+    if (VerifySignature("EnumDrivesStartC", addrEnumDrives, kSig_EnumDrivesStartC, sizeof(kSig_EnumDrivesStartC))) {
+        static const uint8_t kPatchAllowAB[10] = {
+            0xB0, 0x41,                                     // mov al, 'A'
+            0xC7, 0x44, 0x24, 0x28, 0x01, 0x00, 0x00, 0x00  // mov dword [esp+0x28], 1 (1<<0)
+        };
+        if (PatchCodeBytes("EnumDrivesAllowAB", addrEnumDrives + 4, kPatchAllowAB, sizeof(kPatchAllowAB))) {
+            LogVerbosePrintf("Patched EnumDrivesByType @ 0x%08X to start at A: (allow A:/B: drives)",
+                static_cast<unsigned>(addrEnumDrives + 4));
         }
     }
 
