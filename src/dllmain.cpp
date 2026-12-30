@@ -5,6 +5,7 @@
 #include "winmm_proxy.h"
 #include "log.h"
 #include "picasa_video_hooks.h"
+#include "picasa_raw_hook.h"
 #include "dshow_lav_hook.h"
 
 namespace {
@@ -30,10 +31,11 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         const wchar_t* exeName = GetExeBasename(exePath, MAX_PATH);
         bool isPicasa = (_wcsicmp(exeName, L"Picasa3.exe") == 0);
         bool isMovieThumb = (_wcsicmp(exeName, L"MovieThumb.exe") == 0);
+        bool isPhotoViewer = (_wcsicmp(exeName, L"PicasaPhotoViewer.exe") == 0);
         wchar_t forceEnv[8] = {};
         bool forceDshowHook = (GetEnvironmentVariableW(L"PICASAVIDEOMOD_FORCE_DSHOW_HOOK", forceEnv, 8) > 0 && forceEnv[0] == L'1');
 
-        if (isPicasa || isMovieThumb || forceDshowHook) {
+        if (isPicasa || isMovieThumb || isPhotoViewer || forceDshowHook) {
             LogInit(exeName);
             MH_STATUS mh = MH_Initialize();
             if (mh != MH_OK) {
@@ -42,7 +44,11 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
                 if (isPicasa) {
                     InstallPicasaVideoHooks();
                 }
-                InstallDirectShowLavHook();
+                if (isPhotoViewer) {
+                    InstallPhotoViewerRawHooks(reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)));
+                } else {
+                    InstallDirectShowLavHook();
+                }
                 MH_STATUS en = MH_EnableHook(MH_ALL_HOOKS);
                 if (en != MH_OK) {
                     LogPrintf("ERROR: MH_EnableHook(MH_ALL_HOOKS) failed: %s", MH_StatusToString(en));
@@ -54,6 +60,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         }
     } else if (ul_reason_for_call == DLL_PROCESS_DETACH) {
         if (g_hooksInstalled && lpReserved == nullptr) {
+            ShutdownPicasaRawHelper();
             MH_DisableHook(MH_ALL_HOOKS);
             MH_Uninitialize();
             LogShutdown();

@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
@@ -13,6 +14,7 @@
 #include "picasa_raw_hook.h"
 #include "lens_correction.h"
 #include "log.h"
+#include "raw_helper_protocol.h"
 
 namespace {
     // Verified RVAs for Picasa 3.9.141.259 (ImageBase = 0x00400000, ASLR = False)
@@ -20,9 +22,18 @@ namespace {
     constexpr uintptr_t kRva_YtImageResize      = 0x005A9C90; // VA 0x009A9C90
     constexpr uintptr_t kRva_YtByteBufferResize = 0x005BD220; // VA 0x009BD220
 
-    constexpr uint8_t kSig_DecodeRaw[8]          = { 0x83, 0xEC, 0x10, 0x53, 0x56, 0x57, 0x8B, 0xF8 };
-    constexpr uint8_t kSig_YtImageResize[8]      = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8, 0x83, 0xEC };
-    constexpr uint8_t kSig_YtByteBufferResize[8] = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8, 0x53, 0x56 };
+    // Verified RVAs for PicasaPhotoViewer.exe 3.9.141.259 (ImageBase = 0x00400000, ASLR = False)
+    constexpr uintptr_t kPvRva_DecodeRaw               = 0x00069BB0; // VA 0x00469BB0
+    constexpr uintptr_t kPvRva_YtImageResize           = 0x000DC990; // VA 0x004DC990
+    constexpr uintptr_t kPvRva_YtByteBufferResize      = 0x00122540; // VA 0x00522540
+    constexpr uintptr_t kPvRva_GetFileTypeFromFilename = 0x0012CA00; // VA 0x0052CA00
+
+    constexpr uint8_t kSig_DecodeRaw[8]               = { 0x83, 0xEC, 0x10, 0x53, 0x56, 0x57, 0x8B, 0xF8 };
+    constexpr uint8_t kSig_YtImageResize[8]           = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8, 0x83, 0xEC };
+    constexpr uint8_t kSig_YtByteBufferResize[8]      = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8, 0x53, 0x56 };
+    constexpr uint8_t kSig_PvGetFileTypeFromFilename[8] = { 0x85, 0xD2, 0x74, 0x69, 0x80, 0x3A, 0x00, 0x74 };
+
+    void* g_origPvGetFileType = nullptr;
 
     constexpr int kRawResultOk        = 0;
     constexpr int kRawResultError     = -1;
@@ -108,10 +119,30 @@ namespace {
     };
 
     LibRawApi g_lr;
+    bool g_hasLocalLibRaw = false;
+    bool g_helperAvailable = false;
     bool g_libRawActive = false;
+    std::wstring g_helperExePath;
+    std::wstring g_helperDir;
     void* g_origDecodeRaw = nullptr;
     uintptr_t g_addrYtImageResize = 0;
     uintptr_t g_addrYtByteBufferResize = 0;
+
+    // 64-bit out-of-process helper state
+    INIT_ONCE g_helperCsOnce = INIT_ONCE_STATIC_INIT;
+    CRITICAL_SECTION g_helperCs;
+    bool g_helperCsInitialized = false;
+    HANDLE g_helperJob = nullptr;
+    HANDLE g_helperProc = nullptr;
+    std::wstring g_helperPipeName;
+    uint32_t g_helperGen = 0;
+    std::atomic<uint64_t> g_inShmSeq{ 1 };
+
+    BOOL CALLBACK InitHelperCs(PINIT_ONCE, PVOID, PVOID*) {
+        InitializeCriticalSection(&g_helperCs);
+        g_helperCsInitialized = true;
+        return TRUE;
+    }
 
     INIT_ONCE g_rawDecodeCsOnce = INIT_ONCE_STATIC_INIT;
     CRITICAL_SECTION g_rawDecodeCs;
@@ -145,6 +176,9 @@ namespace {
         bool lensCorrection = true;
         bool lensVignetting = true;
         bool lensAutoScale = true;
+        bool use64BitHelper = true;
+        int helperIdleExitSeconds = 60;
+        int helperMaxConcurrent = 3;
     };
 
     bool FileExistsW(const std::wstring& path) {
@@ -201,6 +235,12 @@ namespace {
         cfg.lensCorrection = GetPrivateProfileIntW(L"Raw", L"LensCorrection", 1, ini.c_str()) != 0;
         cfg.lensVignetting = GetPrivateProfileIntW(L"Raw", L"LensVignetting", 1, ini.c_str()) != 0;
         cfg.lensAutoScale = GetPrivateProfileIntW(L"Raw", L"LensAutoScale", 1, ini.c_str()) != 0;
+        cfg.use64BitHelper = GetPrivateProfileIntW(L"Raw", L"Use64BitHelper", 1, ini.c_str()) != 0;
+        cfg.helperIdleExitSeconds = static_cast<int>(GetPrivateProfileIntW(L"Raw", L"HelperIdleExitSeconds", 60, ini.c_str()));
+        if (cfg.helperIdleExitSeconds < 0) cfg.helperIdleExitSeconds = 0;
+        cfg.helperMaxConcurrent = static_cast<int>(GetPrivateProfileIntW(L"Raw", L"HelperMaxConcurrent", 3, ini.c_str()));
+        if (cfg.helperMaxConcurrent < 1) cfg.helperMaxConcurrent = 1;
+        if (cfg.helperMaxConcurrent > 8) cfg.helperMaxConcurrent = 8;
         return cfg;
     }
 
@@ -364,6 +404,567 @@ namespace {
         return reinterpret_cast<const char*>(stream->ytFilename) + 4;
     }
 
+    // --- 64-bit out-of-process helper client ---
+
+    bool DetectHelper64() {
+        std::wstring ini = FindIniPath();
+        if (!ini.empty() && GetPrivateProfileIntW(L"Raw", L"EnableLibRaw", 1, ini.c_str()) == 0) {
+            return false;
+        }
+        if (!ini.empty() && GetPrivateProfileIntW(L"Raw", L"Use64BitHelper", 1, ini.c_str()) == 0) {
+            LogVerbosePrintf("LibRaw64 helper: disabled by [Raw] Use64BitHelper=0");
+            return false;
+        }
+
+        std::wstring exeDir = GetExeDir();
+        if (exeDir.empty()) return false;
+
+        std::wstring helperDir = exeDir + L"\\mods\\raw\\x64";
+        std::wstring helperExe = helperDir + L"\\picasa_raw_helper64.exe";
+        std::wstring helperDll = helperDir + L"\\libraw.dll";
+
+        if (FileExistsW(helperExe) && FileExistsW(helperDll)) {
+            g_helperDir = helperDir;
+            g_helperExePath = helperExe;
+            LogPrintfW(L"LibRaw64 helper detected: %s", helperExe.c_str());
+            return true;
+        }
+        LogVerbosePrintf("LibRaw64 helper not found under mods\\raw\\x64\\");
+        return false;
+    }
+
+    void CloseHelperHandlesLocked() {
+        if (g_helperProc != nullptr) {
+            CloseHandle(g_helperProc);
+            g_helperProc = nullptr;
+        }
+        if (g_helperJob != nullptr) {
+            CloseHandle(g_helperJob);
+            g_helperJob = nullptr;
+        }
+        g_helperPipeName.clear();
+    }
+
+    HANDLE ConnectToHelperPipe(const std::wstring& pipeName, DWORD timeoutMs) {
+        const ULONGLONG start = GetTickCount64();
+        while (true) {
+            HANDLE hPipe = CreateFileW(
+                pipeName.c_str(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                nullptr,
+                OPEN_EXISTING,
+                0,
+                nullptr);
+            if (hPipe != INVALID_HANDLE_VALUE) {
+                return hPipe;
+            }
+            DWORD err = GetLastError();
+            if (err == ERROR_PIPE_BUSY) {
+                if ((GetTickCount64() - start) >= timeoutMs) {
+                    return INVALID_HANDLE_VALUE;
+                }
+                WaitNamedPipeW(pipeName.c_str(), 100);
+                continue;
+            }
+            if (err == ERROR_FILE_NOT_FOUND) {
+                if (timeoutMs == 0 || (GetTickCount64() - start) >= timeoutMs) {
+                    return INVALID_HANDLE_VALUE;
+                }
+                Sleep(20);
+                continue;
+            }
+            return INVALID_HANDLE_VALUE;
+        }
+    }
+
+    bool PingHelperPipe(const std::wstring& pipeName, DWORD timeoutMs) {
+        HANDLE hPipe = ConnectToHelperPipe(pipeName, timeoutMs);
+        if (hPipe == INVALID_HANDLE_VALUE) return false;
+
+        RawHelperProto::RawHelperRequest req = {};
+        req.magic = RawHelperProto::kMagic;
+        req.version = RawHelperProto::kVersion;
+        req.op = RawHelperProto::RAW_OP_PING;
+
+        RawHelperProto::RawHelperResponse resp = {};
+        bool ok = RawHelperProto::PipeWriteExact(hPipe, &req, sizeof(req)) &&
+                  RawHelperProto::PipeReadExact(hPipe, &resp, sizeof(resp)) &&
+                  resp.magic == RawHelperProto::kMagic &&
+                  resp.version == RawHelperProto::kVersion &&
+                  resp.status == RawHelperProto::RAW_STATUS_OK;
+        CloseHandle(hPipe);
+        return ok;
+    }
+
+    bool EnsureHelperRunning(const RawConfig& cfg, std::wstring& outPipeName) {
+        InitOnceExecuteOnce(&g_helperCsOnce, InitHelperCs, nullptr, nullptr);
+        EnterCriticalSection(&g_helperCs);
+
+        if (g_helperProc != nullptr && !g_helperPipeName.empty()) {
+            if (WaitForSingleObject(g_helperProc, 0) == WAIT_TIMEOUT) {
+                outPipeName = g_helperPipeName;
+                LeaveCriticalSection(&g_helperCs);
+                return true;
+            }
+            CloseHelperHandlesLocked();
+        }
+
+        const DWORD selfPid = GetCurrentProcessId();
+        const uint32_t gen = ++g_helperGen;
+        wchar_t pipeBuf[128] = {};
+        swprintf_s(pipeBuf, L"\\\\.\\pipe\\PicasaVideoMod_Raw64_%lu_%u",
+            static_cast<unsigned long>(selfPid), gen);
+        std::wstring pipeName(pipeBuf);
+
+        HANDLE hJob = CreateJobObjectW(nullptr, nullptr);
+        if (hJob) {
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {};
+            jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if (!SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli))) {
+                LogVerbosePrintf("LibRaw64: SetInformationJobObject failed (err=%lu)", GetLastError());
+                CloseHandle(hJob);
+                hJob = nullptr;
+            }
+        }
+
+        wchar_t cmdBuf[1024] = {};
+        swprintf_s(cmdBuf,
+            L"\"%s\" --parent-pid %lu --pipe \"%s\" --idle-exit %d --max-concurrent %d",
+            g_helperExePath.c_str(),
+            static_cast<unsigned long>(selfPid),
+            pipeName.c_str(),
+            cfg.helperIdleExitSeconds,
+            cfg.helperMaxConcurrent);
+
+        STARTUPINFOW si = {};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi = {};
+        BOOL created = CreateProcessW(
+            g_helperExePath.c_str(),
+            cmdBuf,
+            nullptr,
+            nullptr,
+            FALSE,
+            CREATE_SUSPENDED | CREATE_NO_WINDOW,
+            nullptr,
+            g_helperDir.c_str(),
+            &si,
+            &pi);
+        if (!created) {
+            LogPrintf("ERROR: Failed to launch LibRaw64 helper (err=%lu)", GetLastError());
+            if (hJob) CloseHandle(hJob);
+            LeaveCriticalSection(&g_helperCs);
+            return false;
+        }
+
+        if (hJob) {
+            if (!AssignProcessToJobObject(hJob, pi.hProcess)) {
+                // Parent-PID watchdog inside the helper still guarantees exit if job assignment fails.
+                LogVerbosePrintf("LibRaw64: AssignProcessToJobObject failed (err=%lu); relying on parent watchdog",
+                    GetLastError());
+                CloseHandle(hJob);
+                hJob = nullptr;
+            }
+        }
+
+        ResumeThread(pi.hThread);
+        CloseHandle(pi.hThread);
+
+        // Wait up to 3 seconds for the named pipe to come online, aborting early if process exits.
+        bool ready = false;
+        const ULONGLONG start = GetTickCount64();
+        while ((GetTickCount64() - start) < 3000ULL) {
+            if (WaitForSingleObject(pi.hProcess, 0) != WAIT_TIMEOUT) {
+                DWORD exitCode = 0;
+                GetExitCodeProcess(pi.hProcess, &exitCode);
+                LogPrintf("ERROR: LibRaw64 helper exited during startup (code=%lu)", exitCode);
+                break;
+            }
+            if (PingHelperPipe(pipeName, 50)) {
+                ready = true;
+                break;
+            }
+            Sleep(20);
+        }
+
+        if (!ready) {
+            TerminateProcess(pi.hProcess, 1);
+            CloseHandle(pi.hProcess);
+            if (hJob) CloseHandle(hJob);
+            LeaveCriticalSection(&g_helperCs);
+            return false;
+        }
+
+        g_helperJob = hJob;
+        g_helperProc = pi.hProcess;
+        g_helperPipeName = pipeName;
+        outPipeName = pipeName;
+        LogVerbosePrintf("LibRaw64 helper started (PID=%lu, pipe=%ls)",
+            static_cast<unsigned long>(pi.dwProcessId), pipeName.c_str());
+
+        LeaveCriticalSection(&g_helperCs);
+        return true;
+    }
+
+    bool SendHelperRequest(
+        const RawConfig& cfg,
+        const RawHelperProto::RawHelperRequest& req,
+        const std::wstring& widePath,
+        RawHelperProto::RawHelperResponse& outResp,
+        HANDLE& outConnectedPipe) {
+        outConnectedPipe = INVALID_HANDLE_VALUE;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            std::wstring pipeName;
+            if (!EnsureHelperRunning(cfg, pipeName)) {
+                return false;
+            }
+
+            HANDLE hPipe = ConnectToHelperPipe(pipeName, 100);
+            if (hPipe == INVALID_HANDLE_VALUE) {
+                // Helper likely idle-exited right before connecting; clear handle and respawn once.
+                InitOnceExecuteOnce(&g_helperCsOnce, InitHelperCs, nullptr, nullptr);
+                EnterCriticalSection(&g_helperCs);
+                if (g_helperPipeName == pipeName) {
+                    CloseHelperHandlesLocked();
+                }
+                LeaveCriticalSection(&g_helperCs);
+                continue;
+            }
+
+            bool sent = RawHelperProto::PipeWriteExact(hPipe, &req, sizeof(req));
+            if (sent && req.pathChars > 0) {
+                sent = RawHelperProto::PipeWriteExact(
+                    hPipe, widePath.data(), req.pathChars * sizeof(wchar_t));
+            }
+            if (!sent || !RawHelperProto::PipeReadExact(hPipe, &outResp, sizeof(outResp)) ||
+                outResp.magic != RawHelperProto::kMagic || outResp.version != RawHelperProto::kVersion) {
+                CloseHandle(hPipe);
+                if (attempt == 0) {
+                    InitOnceExecuteOnce(&g_helperCsOnce, InitHelperCs, nullptr, nullptr);
+                    EnterCriticalSection(&g_helperCs);
+                    if (g_helperPipeName == pipeName) {
+                        CloseHelperHandlesLocked();
+                    }
+                    LeaveCriticalSection(&g_helperCs);
+                    continue;
+                }
+                return false;
+            }
+
+            outConnectedPipe = hPipe;
+            return true;
+        }
+        return false;
+    }
+
+    void FinishHelperPipe(HANDLE hPipe, bool sendAck) {
+        if (hPipe == INVALID_HANDLE_VALUE) return;
+        if (sendAck) {
+            const uint32_t ack = RawHelperProto::kAckMagic;
+            RawHelperProto::PipeWriteExact(hPipe, &ack, sizeof(ack));
+        }
+        CloseHandle(hPipe);
+    }
+
+    uint32_t BuildHelperFlags(const RawConfig& cfg, bool forceHalfSize) {
+        uint32_t flags = 0;
+        if (cfg.useCameraWB)     flags |= RawHelperProto::RAW_FLAG_USE_CAMERA_WB;
+        if (cfg.autoBright)      flags |= RawHelperProto::RAW_FLAG_AUTO_BRIGHT;
+        if (cfg.halfSize)        flags |= RawHelperProto::RAW_FLAG_HALF_SIZE;
+        if (cfg.previewHalfSize) flags |= RawHelperProto::RAW_FLAG_PREVIEW_HALF;
+        if (forceHalfSize)       flags |= RawHelperProto::RAW_FLAG_FORCE_HALF_SIZE;
+        if (cfg.lensCorrection)  flags |= RawHelperProto::RAW_FLAG_LENS_CORRECTION;
+        if (cfg.lensVignetting)  flags |= RawHelperProto::RAW_FLAG_LENS_VIGNETTING;
+        if (cfg.lensAutoScale)   flags |= RawHelperProto::RAW_FLAG_LENS_AUTO_SCALE;
+        return flags;
+    }
+
+    void RunNativeMetadataPass(PicasaRawInput* params, int arg1, void* outMetadata) {
+        if (!outMetadata) return;
+        const uint8_t savedMeta = params->metadataOnly;
+        const uint8_t savedThumb = params->extractThumb;
+        const uint32_t savedMemPos = params->stream->memPos;
+        params->metadataOnly = 1;
+        params->extractThumb = 0;
+        CallOrigDecodeRaw(params, arg1, nullptr, nullptr, outMetadata);
+        params->metadataOnly = savedMeta;
+        params->extractThumb = savedThumb;
+        params->stream->memPos = savedMemPos;
+    }
+
+    // Returns true if the 64-bit helper completely handled the request (wrote *outResult).
+    // Returns false if the caller should fall back to in-process 32-bit LibRaw or dcraw.
+    bool TryHandleWithHelper64(
+        PicasaRawInput* params,
+        int arg1,
+        int* outW,
+        int* outH,
+        void* outMetadata,
+        const RawConfig& cfg,
+        const char* fileCStr,
+        int& outResult) {
+
+        std::wstring widePath;
+        if (fileCStr[0] != '\0') {
+            widePath = Utf8OrAnsiToWide(fileCStr);
+            if (widePath.size() > RawHelperProto::kMaxPathChars) {
+                widePath.clear();
+            }
+        }
+
+        const bool haveFileOnDisk = (!widePath.empty() && FileExistsW(widePath));
+        HANDLE hInShm = nullptr;
+        wchar_t inShmName[64] = {};
+        uint64_t inMemBytes = 0;
+
+        // Prefer passing the file path directly so the 64-bit helper reads from disk without
+        // allocating/copying up to 60+ MB of temporary RAW bytes inside 32-bit Picasa.
+        if (!haveFileOnDisk) {
+            widePath.clear();
+            if (params->stream->memBuf != nullptr && params->stream->memSize > 0) {
+                inMemBytes = params->stream->memSize;
+                uint64_t seq = g_inShmSeq.fetch_add(1, std::memory_order_relaxed);
+                swprintf_s(inShmName, L"Local\\PicasaRawIn_%lu_%llu",
+                    static_cast<unsigned long>(GetCurrentProcessId()),
+                    static_cast<unsigned long long>(seq));
+                hInShm = CreateFileMappingW(
+                    INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
+                    0, params->stream->memSize, inShmName);
+                if (!hInShm) {
+                    return false;
+                }
+                void* dst = MapViewOfFile(hInShm, FILE_MAP_WRITE, 0, 0, params->stream->memSize);
+                if (!dst) {
+                    CloseHandle(hInShm);
+                    return false;
+                }
+                std::memcpy(dst, params->stream->memBuf, params->stream->memSize);
+                UnmapViewOfFile(dst);
+            } else {
+                return false;
+            }
+        }
+
+        auto closeInShm = [&]() {
+            if (hInShm) {
+                CloseHandle(hInShm);
+                hInShm = nullptr;
+            }
+        };
+
+        auto initBaseReq = [&](uint32_t op, bool forceHalfSize) -> RawHelperProto::RawHelperRequest {
+            RawHelperProto::RawHelperRequest r = {};
+            r.magic = RawHelperProto::kMagic;
+            r.version = RawHelperProto::kVersion;
+            r.op = op;
+            r.flags = BuildHelperFlags(cfg, forceHalfSize);
+            r.highlightMode = cfg.highlightMode;
+            r.fbddNoiseReduction = cfg.fbddNoiseReduction;
+            r.demosaicQuality = cfg.demosaicQuality;
+            r.arg1 = arg1;
+            r.waveletDenoise = cfg.waveletDenoise;
+            r.pathChars = static_cast<uint32_t>(widePath.size());
+            r.inMemBytes = inMemBytes;
+            if (inMemBytes > 0) {
+                wcsncpy_s(r.inShmName, inShmName, _TRUNCATE);
+            }
+            return r;
+        };
+
+        // 1. Identify / metadata-only
+        if (params->identifyOnly != 0 || params->metadataOnly != 0) {
+            RawHelperProto::RawHelperResponse resp = {};
+            HANDLE hPipe = INVALID_HANDLE_VALUE;
+            bool ok = SendHelperRequest(cfg, initBaseReq(RawHelperProto::RAW_OP_IDENTIFY, false), widePath, resp, hPipe);
+            closeInShm();
+            if (!ok) return false;
+            FinishHelperPipe(hPipe, false);
+            if (resp.status == RawHelperProto::RAW_STATUS_UNSUPPORTED) {
+                outResult = CallOrigDecodeRaw(params, arg1, outW, outH, outMetadata);
+                return true;
+            }
+            if (resp.status != RawHelperProto::RAW_STATUS_OK) {
+                outResult = kRawResultError;
+                return true;
+            }
+            if (outMetadata) RunNativeMetadataPass(params, arg1, outMetadata);
+            if (outW) *outW = resp.origW;
+            if (outH) *outH = resp.origH;
+            outResult = kRawResultOk;
+            return true;
+        }
+
+        // 2. Embedded JPEG thumbnail
+        if (params->extractThumb != 0) {
+            RawHelperProto::RawHelperResponse resp = {};
+            HANDLE hPipe = INVALID_HANDLE_VALUE;
+            bool ok = SendHelperRequest(cfg, initBaseReq(RawHelperProto::RAW_OP_THUMB, false), widePath, resp, hPipe);
+            closeInShm();
+            if (!ok) return false;
+
+            if (resp.status == RawHelperProto::RAW_STATUS_UNSUPPORTED) {
+                FinishHelperPipe(hPipe, false);
+                outResult = CallOrigDecodeRaw(params, arg1, outW, outH, outMetadata);
+                return true;
+            }
+            if (resp.status != RawHelperProto::RAW_STATUS_OK) {
+                FinishHelperPipe(hPipe, false);
+                outResult = kRawResultError;
+                return true;
+            }
+
+            if (outMetadata) RunNativeMetadataPass(params, arg1, outMetadata);
+
+            const bool hasShm = (resp.dataBytes > 0 && resp.shmName[0] != L'\0' && resp.dataBytes <= 0x7FFFFFFFu);
+            if (hasShm) {
+                wchar_t safeName[64] = {};
+                wcsncpy_s(safeName, resp.shmName, _TRUNCATE);
+                const DWORD thumbBytes = static_cast<DWORD>(resp.dataBytes);
+                if (CallYtByteBufferResize(params, thumbBytes) == 0 && params->outThumbBuf != nullptr) {
+                    HANDLE hMap = OpenFileMappingW(FILE_MAP_READ, FALSE, safeName);
+                    if (hMap) {
+                        const void* src = MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, thumbBytes);
+                        if (src) {
+                            std::memcpy(params->outThumbBuf, src, thumbBytes);
+                            params->outFlip = static_cast<uint32_t>(resp.flip);
+                            UnmapViewOfFile(src);
+                            LogVerbosePrintf("LibRaw64 thumb JPEG \"%s\" %dx%d (%u bytes) flip=%d",
+                                fileCStr, resp.outW, resp.outH,
+                                static_cast<unsigned>(thumbBytes), resp.flip);
+                        }
+                        CloseHandle(hMap);
+                    }
+                }
+            }
+            FinishHelperPipe(hPipe, hasShm);
+            if (outW) *outW = resp.origW;
+            if (outH) *outH = resp.origH;
+            outResult = kRawResultOk;
+            return true;
+        }
+
+        // 3. Full RAW decode (runs concurrently in 64-bit helper; NO 32-bit ScopedRawDecodeLock!)
+        bool forceHalfSize = false;
+        for (int pass = 0; pass < 2; ++pass) {
+            if (params->cancelFlag != 0) {
+                closeInShm();
+                outResult = kRawResultCancelled;
+                return true;
+            }
+
+            RawHelperProto::RawHelperResponse resp = {};
+            HANDLE hPipe = INVALID_HANDLE_VALUE;
+            bool ok = SendHelperRequest(cfg, initBaseReq(RawHelperProto::RAW_OP_DECODE, forceHalfSize), widePath, resp, hPipe);
+            if (!ok) {
+                closeInShm();
+                return false;
+            }
+
+            if (resp.status == RawHelperProto::RAW_STATUS_UNSUPPORTED) {
+                closeInShm();
+                FinishHelperPipe(hPipe, false);
+                outResult = CallOrigDecodeRaw(params, arg1, outW, outH, outMetadata);
+                return true;
+            }
+            if (resp.status == RawHelperProto::RAW_STATUS_OOM && !forceHalfSize && pass == 0) {
+                FinishHelperPipe(hPipe, false);
+                forceHalfSize = true;
+                LogPrintf("LibRaw64: OOM on \"%s\" -> retrying with half_size=1", fileCStr);
+                continue;
+            }
+            if (resp.status != RawHelperProto::RAW_STATUS_OK ||
+                resp.outW <= 0 || resp.outH <= 0 || resp.shmName[0] == L'\0') {
+                closeInShm();
+                FinishHelperPipe(hPipe, resp.shmName[0] != L'\0');
+                outResult = kRawResultError;
+                return true;
+            }
+
+            if (pass == 0 && outMetadata) {
+                RunNativeMetadataPass(params, arg1, outMetadata);
+            }
+
+            if (params->cancelFlag != 0) {
+                closeInShm();
+                FinishHelperPipe(hPipe, true);
+                outResult = kRawResultCancelled;
+                return true;
+            }
+
+            const uint32_t w = static_cast<uint32_t>(resp.outW);
+            const uint32_t h = static_cast<uint32_t>(resp.outH);
+            int resizeRc = CallYtImageResize(&params->outImg, w, h);
+            if (resizeRc != 0 || params->outImg.pixels == nullptr || params->outImg.stride < w) {
+                FinishHelperPipe(hPipe, true);
+                if (!resp.usedHalfSize && !forceHalfSize && pass == 0) {
+                    LogPrintf("LibRaw64: ytImage_Resize(%ux%u) failed on \"%s\" -> retrying with half_size=1",
+                        static_cast<unsigned>(w), static_cast<unsigned>(h), fileCStr);
+                    forceHalfSize = true;
+                    continue;
+                }
+                closeInShm();
+                LogPrintf("ERROR: ytImage_Resize(%ux%u) failed for \"%s\"",
+                    static_cast<unsigned>(w), static_cast<unsigned>(h), fileCStr);
+                outResult = kRawResultError;
+                return true;
+            }
+
+            const uint64_t expectedBytes = static_cast<uint64_t>(w) * static_cast<uint64_t>(h) * 4ULL;
+            wchar_t safeName[64] = {};
+            wcsncpy_s(safeName, resp.shmName, _TRUNCATE);
+            HANDLE hMap = OpenFileMappingW(FILE_MAP_READ, FALSE, safeName);
+            bool copied = false;
+            if (hMap) {
+                const auto* srcBase = static_cast<const uint8_t*>(
+                    MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, static_cast<SIZE_T>(expectedBytes)));
+                if (srcBase) {
+                    uint8_t* dstBase = params->outImg.pixels;
+                    const uint32_t dstStride = params->outImg.stride;
+                    if (dstStride == w) {
+                        std::memcpy(dstBase, srcBase, static_cast<size_t>(expectedBytes));
+                    } else {
+                        const size_t rowBytes = static_cast<size_t>(w) * 4;
+                        for (uint32_t y = 0; y < h; ++y) {
+                            std::memcpy(
+                                dstBase + static_cast<size_t>(y) * dstStride * 4,
+                                srcBase + static_cast<size_t>(y) * rowBytes,
+                                rowBytes);
+                        }
+                    }
+                    UnmapViewOfFile(srcBase);
+                    copied = true;
+                }
+                CloseHandle(hMap);
+            }
+
+            closeInShm();
+            FinishHelperPipe(hPipe, true);
+
+            if (!copied) {
+                LogPrintf("ERROR: LibRaw64 failed to map output shared memory for \"%s\"", fileCStr);
+                return false;
+            }
+
+            if (resp.usedHalfSize) {
+                if (outW) *outW = resp.origW;
+                if (outH) *outH = resp.origH;
+            } else {
+                if (outW) *outW = resp.outW;
+                if (outH) *outH = resp.outH;
+            }
+
+            LogVerbosePrintf("LibRaw64 decoded \"%s\" -> %dx%d (half=%d arg1=%d) in %ums (make=\"%s\" model=\"%s\")",
+                fileCStr, resp.outW, resp.outH, resp.usedHalfSize, arg1,
+                resp.elapsedMs, resp.make, resp.model);
+            outResult = kRawResultOk;
+            return true;
+        }
+
+        closeInShm();
+        return false;
+    }
+
     int __stdcall HandleDecodeRaw(
         PicasaRawInput* params,
         int arg1,
@@ -379,6 +980,20 @@ namespace {
         }
 
         const char* fileCStr = GetStreamFilenameCStr(params->stream);
+        const RawConfig cfg = LoadRawConfig();
+
+        if (g_helperAvailable && cfg.use64BitHelper) {
+            int helperResult = kRawResultError;
+            if (TryHandleWithHelper64(params, arg1, outW, outH, outMetadata, cfg, fileCStr, helperResult)) {
+                return helperResult;
+            }
+            LogVerbosePrintf("LibRaw64 helper unavailable for \"%s\" -> falling back", fileCStr);
+        }
+
+        if (!g_hasLocalLibRaw) {
+            return CallOrigDecodeRaw(params, arg1, outW, outH, outMetadata);
+        }
+
         libraw_data_t* lr = g_lr.init(0);
         if (!lr) {
             LogPrintf("ERROR: libraw_init returned null for \"%s\"", fileCStr);
@@ -483,7 +1098,6 @@ namespace {
             return kRawResultCancelled;
         }
 
-        const RawConfig cfg = LoadRawConfig();
         const int rawMaxDim = (finalW > finalH) ? finalW : finalH;
         const uint64_t rawPixels = static_cast<uint64_t>(finalW > 0 ? finalW : 0) *
                                    static_cast<uint64_t>(finalH > 0 ? finalH : 0);
@@ -704,7 +1318,7 @@ namespace {
         return kRawResultOk;
     }
 
-    // Hook thunk for DecodeRawWithDcraw (0x008CFEB0):
+    // Hook thunk for DecodeRawWithDcraw:
     // EAX=params, [ESP+4]=arg1, [ESP+8]=outW, [ESP+0xC]=outH, [ESP+0x10]=outMetadata, caller cleans 0x10.
     __declspec(naked) void Hook_DecodeRaw() {
         __asm {
@@ -721,48 +1335,139 @@ namespace {
             ret
         }
     }
+
+    int __stdcall RemapPvFileTypeResult(const char* path, int origType) {
+        if (origType <= 0 && path && path[0]) {
+            const char* dot = std::strrchr(path, '.');
+            if (dot) {
+                static const char* const kExtraRawExts[] = {
+                    ".ori", ".cr3", ".rwl", ".iiq", ".gpr", ".fff"
+                };
+                for (const char* ext : kExtraRawExts) {
+                    if (_stricmp(dot, ext) == 0) {
+                        return 18; // RAW image type
+                    }
+                }
+            }
+        }
+        return origType;
+    }
+
+    // Hook thunk for PicasaPhotoViewer GetFileTypeFromFilename (0x0052CA00):
+    // Custom WPO: EDX = const char* path, returns int fileType in EAX.
+    __declspec(naked) void Hook_PvGetFileTypeFromFilename() {
+        __asm {
+            push ebx
+            push ecx
+            push edx
+            mov ebx, edx
+            call dword ptr [g_origPvGetFileType]
+            push eax
+            push ebx
+            call RemapPvFileTypeResult
+            pop edx
+            pop ecx
+            pop ebx
+            ret
+        }
+    }
+
+    bool InstallRawDecodeHookAt(
+        const char* hostLabel,
+        uintptr_t base,
+        uintptr_t rvaDecode,
+        uintptr_t rvaImgResize,
+        uintptr_t rvaBufResize) {
+        g_helperAvailable = DetectHelper64();
+        g_hasLocalLibRaw = LoadLibRawDll();
+
+        if (!g_helperAvailable && !g_hasLocalLibRaw) {
+            g_libRawActive = false;
+            return false;
+        }
+
+        const uintptr_t addrDecode = base + rvaDecode;
+        const uintptr_t addrImgRes = base + rvaImgResize;
+        const uintptr_t addrBufRes = base + rvaBufResize;
+
+        bool sigOk = true;
+        sigOk &= VerifySig("DecodeRawWithDcraw",  addrDecode, kSig_DecodeRaw,          sizeof(kSig_DecodeRaw));
+        sigOk &= VerifySig("ytImage_Resize",      addrImgRes, kSig_YtImageResize,      sizeof(kSig_YtImageResize));
+        sigOk &= VerifySig("ytByteBuffer_Resize", addrBufRes, kSig_YtByteBufferResize, sizeof(kSig_YtByteBufferResize));
+
+        if (!sigOk) {
+            LogPrintf("ERROR: Aborting LibRaw hook for %s due to signature mismatch; leaving legacy dcraw active",
+                hostLabel);
+            g_libRawActive = false;
+            return false;
+        }
+
+        g_addrYtImageResize = addrImgRes;
+        g_addrYtByteBufferResize = addrBufRes;
+
+        MH_STATUS st = MH_CreateHook(
+            reinterpret_cast<LPVOID>(addrDecode),
+            reinterpret_cast<void*>(&Hook_DecodeRaw),
+            &g_origDecodeRaw);
+        if (st != MH_OK) {
+            LogPrintf("ERROR: MH_CreateHook(DecodeRawWithDcraw @ 0x%08X) failed for %s: %s",
+                static_cast<unsigned>(addrDecode), hostLabel, MH_StatusToString(st));
+            g_libRawActive = false;
+            return false;
+        }
+
+        g_libRawActive = true;
+        LogVerbosePrintf("Hooked %s DecodeRawWithDcraw @ 0x%08X -> LibRaw (helper64=%d, local32=%d)",
+            hostLabel, static_cast<unsigned>(addrDecode), g_helperAvailable ? 1 : 0, g_hasLocalLibRaw ? 1 : 0);
+        return true;
+    }
 } // namespace
 
 bool IsLibRawActive() {
     return g_libRawActive;
 }
 
+void ShutdownPicasaRawHelper() {
+    if (!g_helperCsInitialized) return;
+    EnterCriticalSection(&g_helperCs);
+    CloseHelperHandlesLocked();
+    LeaveCriticalSection(&g_helperCs);
+}
+
 bool InstallPicasaRawHook(uintptr_t picasaBase) {
-    if (!LoadLibRawDll()) {
-        g_libRawActive = false;
+    return InstallRawDecodeHookAt(
+        "Picasa3",
+        picasaBase,
+        kRva_DecodeRaw,
+        kRva_YtImageResize,
+        kRva_YtByteBufferResize);
+}
+
+bool InstallPhotoViewerRawHooks(uintptr_t photoViewerBase) {
+    if (!InstallRawDecodeHookAt(
+            "PicasaPhotoViewer",
+            photoViewerBase,
+            kPvRva_DecodeRaw,
+            kPvRva_YtImageResize,
+            kPvRva_YtByteBufferResize)) {
         return false;
     }
 
-    const uintptr_t addrDecode = picasaBase + kRva_DecodeRaw;
-    const uintptr_t addrImgRes = picasaBase + kRva_YtImageResize;
-    const uintptr_t addrBufRes = picasaBase + kRva_YtByteBufferResize;
-
-    bool sigOk = true;
-    sigOk &= VerifySig("DecodeRawWithDcraw",  addrDecode, kSig_DecodeRaw,          sizeof(kSig_DecodeRaw));
-    sigOk &= VerifySig("ytImage_Resize",      addrImgRes, kSig_YtImageResize,      sizeof(kSig_YtImageResize));
-    sigOk &= VerifySig("ytByteBuffer_Resize", addrBufRes, kSig_YtByteBufferResize, sizeof(kSig_YtByteBufferResize));
-
-    if (!sigOk) {
-        LogPrintf("ERROR: Aborting LibRaw hook due to signature mismatch; leaving legacy dcraw active");
-        g_libRawActive = false;
-        return false;
+    const uintptr_t addrGetType = photoViewerBase + kPvRva_GetFileTypeFromFilename;
+    if (VerifySig("PvGetFileTypeFromFilename", addrGetType,
+                  kSig_PvGetFileTypeFromFilename, sizeof(kSig_PvGetFileTypeFromFilename))) {
+        MH_STATUS st = MH_CreateHook(
+            reinterpret_cast<LPVOID>(addrGetType),
+            reinterpret_cast<void*>(&Hook_PvGetFileTypeFromFilename),
+            &g_origPvGetFileType);
+        if (st != MH_OK) {
+            LogPrintf("ERROR: MH_CreateHook(PvGetFileTypeFromFilename @ 0x%08X) failed: %s",
+                static_cast<unsigned>(addrGetType), MH_StatusToString(st));
+        } else {
+            LogVerbosePrintf("Hooked PicasaPhotoViewer GetFileTypeFromFilename @ 0x%08X -> extra RAW extensions",
+                static_cast<unsigned>(addrGetType));
+        }
     }
 
-    g_addrYtImageResize = addrImgRes;
-    g_addrYtByteBufferResize = addrBufRes;
-
-    MH_STATUS st = MH_CreateHook(
-        reinterpret_cast<LPVOID>(addrDecode),
-        reinterpret_cast<void*>(&Hook_DecodeRaw),
-        &g_origDecodeRaw);
-    if (st != MH_OK) {
-        LogPrintf("ERROR: MH_CreateHook(DecodeRawWithDcraw @ 0x%08X) failed: %s",
-            static_cast<unsigned>(addrDecode), MH_StatusToString(st));
-        g_libRawActive = false;
-        return false;
-    }
-
-    g_libRawActive = true;
-    LogVerbosePrintf("Hooked DecodeRawWithDcraw @ 0x%08X -> LibRaw 0.22.3", static_cast<unsigned>(addrDecode));
     return true;
 }

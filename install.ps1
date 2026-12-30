@@ -3,6 +3,7 @@ param(
     [string]$LavDir = '',
     [string]$FfmpegPath = '',
     [string]$LibRawPath = '',
+    [string]$LibRaw64Path = '',
     [string]$LensfunDir = '',
     [switch]$Uninstall,
     [switch]$RemoveMods
@@ -15,20 +16,27 @@ $repoRoot     = Split-Path -Parent $projDir
 $toolsDir     = Join-Path $repoRoot 'Refernce Material and Tool'
 $builtDll     = Join-Path $projDir 'build\winmm.dll'
 $destDll      = Join-Path $TargetDir 'winmm.dll'
+$builtVerDll  = Join-Path $projDir 'build\version.dll'
+$destVerDll   = Join-Path $TargetDir 'version.dll'
 $destMods     = Join-Path $TargetDir 'mods'
 $destLav      = Join-Path $destMods 'lav'
 $destFfmpeg   = Join-Path $destMods 'ffmpeg\ffmpeg.exe'
 $destLibRaw   = Join-Path $destMods 'raw\libraw.dll'
+$destHelper64 = Join-Path $destMods 'raw\x64\picasa_raw_helper64.exe'
+$destLibRaw64 = Join-Path $destMods 'raw\x64\libraw.dll'
+$builtHelper64 = Join-Path $projDir 'build\picasa_raw_helper64.exe'
 $destLensfun  = Join-Path $destMods 'raw\lensfun'
 $legacyLav    = Join-Path $TargetDir 'lav'
 $legacyFfmpeg = Join-Path $TargetDir 'ffmpeg'
 
 if ($Uninstall) {
-    if (Test-Path $destDll) {
-        Remove-Item -Force $destDll
-        Write-Host "Removed $destDll"
-    } else {
-        Write-Host "Not installed: $destDll does not exist."
+    foreach ($f in @($destDll, $destVerDll)) {
+        if (Test-Path $f) {
+            Remove-Item -Force $f
+            Write-Host "Removed $f"
+        } else {
+            Write-Host "Not installed: $f does not exist."
+        }
     }
     if ($RemoveMods) {
         foreach ($d in @($destMods, $legacyLav, $legacyFfmpeg)) {
@@ -52,6 +60,10 @@ if (-not (Test-Path (Join-Path $TargetDir 'Picasa3.exe'))) {
 
 Copy-Item -Force $builtDll $destDll
 Write-Host "Installed $destDll"
+if (Test-Path -PathType Leaf $builtVerDll) {
+    Copy-Item -Force $builtVerDll $destVerDll
+    Write-Host "Installed $destVerDll (PicasaPhotoViewer.exe RAW shim)"
+}
 
 # --- LAV Filters -> <Picasa3>\mods\lav\ ---
 $resolvedLavDir = ''
@@ -121,7 +133,42 @@ if ((Test-Path -PathType Leaf $destFfmpeg) -and (Test-Path $legacyFfmpeg)) {
     Write-Host "Cleaned up legacy folder: $legacyFfmpeg"
 }
 
-# --- LibRaw x86 -> <Picasa3>\mods\raw\libraw.dll ---
+# --- 64-bit LibRaw helper -> <Picasa3>\mods\raw\x64\ ---
+$resolvedLibRaw64 = ''
+if ($LibRaw64Path -ne '') {
+    if (Test-Path -PathType Leaf $LibRaw64Path) {
+        $resolvedLibRaw64 = $LibRaw64Path
+    } elseif (Test-Path -PathType Container $LibRaw64Path) {
+        $found = Get-ChildItem -Path $LibRaw64Path -Filter 'libraw.dll' -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($found) { $resolvedLibRaw64 = $found.FullName }
+    }
+    if ($resolvedLibRaw64 -eq '') {
+        throw "64-bit libraw.dll not found at or under $LibRaw64Path"
+    }
+} else {
+    $preferredLibRaw64 = Join-Path $toolsDir 'LibRaw-0.22.3\bin\libraw.dll'
+    if (Test-Path -PathType Leaf $preferredLibRaw64) {
+        $resolvedLibRaw64 = $preferredLibRaw64
+    }
+}
+
+$helper64Installed = $false
+if ((Test-Path -PathType Leaf $builtHelper64) -and ($resolvedLibRaw64 -ne '')) {
+    $destX64Dir = Split-Path -Parent $destHelper64
+    New-Item -ItemType Directory -Force -Path $destX64Dir | Out-Null
+    Copy-Item -Force $builtHelper64 $destHelper64
+    Copy-Item -Force $resolvedLibRaw64 $destLibRaw64
+    Write-Host "Installed 64-bit LibRaw helper: $destHelper64"
+    Write-Host "Installed 64-bit LibRaw DLL:    $destLibRaw64 (from $resolvedLibRaw64)"
+    $helper64Installed = $true
+} elseif ((Test-Path -PathType Leaf $destHelper64) -and (Test-Path -PathType Leaf $destLibRaw64)) {
+    Write-Host "Existing 64-bit LibRaw helper kept at $(Split-Path -Parent $destHelper64)"
+    $helper64Installed = $true
+} else {
+    Write-Host "Tip: Build picasa_raw_helper64.exe and place 64-bit libraw.dll in $toolsDir\LibRaw-0.22.3\bin\ for fast out-of-process RAW decoding."
+}
+
+# --- LibRaw x86 (optional fallback) -> <Picasa3>\mods\raw\libraw.dll ---
 $resolvedLibRaw = ''
 if ($LibRawPath -ne '') {
     if (Test-Path -PathType Leaf $LibRawPath) {
@@ -143,11 +190,11 @@ if ($LibRawPath -ne '') {
 if ($resolvedLibRaw -ne '') {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destLibRaw) | Out-Null
     Copy-Item -Force $resolvedLibRaw $destLibRaw
-    Write-Host "Installed LibRaw x86 decoder: $destLibRaw (from $resolvedLibRaw)"
+    Write-Host "Installed LibRaw x86 decoder (fallback): $destLibRaw (from $resolvedLibRaw)"
 } elseif (Test-Path -PathType Leaf $destLibRaw) {
-    Write-Host "Existing LibRaw decoder kept at $destLibRaw"
-} else {
-    Write-Host "Tip: Run .\build_libraw.ps1 to compile 32-bit libraw.dll, then re-run .\install.ps1 to enable modern RAW support."
+    Write-Host "Existing LibRaw x86 fallback kept at $destLibRaw"
+} elseif (-not $helper64Installed) {
+    Write-Host "Tip: Run .\build_libraw.ps1 (for 32-bit fallback) or install the 64-bit helper, then re-run .\install.ps1 to enable modern RAW support."
 }
 
 # --- Lensfun XML profiles -> <Picasa3>\mods\raw\lensfun\ ---

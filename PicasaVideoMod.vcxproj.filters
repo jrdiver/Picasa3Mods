@@ -59,6 +59,9 @@
     <ClInclude Include="src\picasa_video_hooks.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\raw_helper_protocol.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\winmm_proxy.h">
       <Filter>Header Files</Filter>
     </ClInclude>

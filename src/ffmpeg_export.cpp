@@ -181,7 +181,13 @@ namespace {
             "; 1 = apply radial vignetting correction in linear light\r\n"
             "LensVignetting=1\r\n"
             "; 1 = auto-zoom slightly to eliminate black edges after distortion correction\r\n"
-            "LensAutoScale=1\r\n";
+            "LensAutoScale=1\r\n"
+            "; 1 = use persistent 64-bit out-of-process LibRaw helper (mods\\raw\\x64\\picasa_raw_helper64.exe)\r\n"
+            "Use64BitHelper=1\r\n"
+            "; Idle seconds before the 64-bit RAW helper exits automatically (0 = keep alive while Picasa runs)\r\n"
+            "HelperIdleExitSeconds=60\r\n"
+            "; Maximum concurrent normal-size RAW decodes inside the 64-bit helper (1-8)\r\n"
+            "HelperMaxConcurrent=3\r\n";
 
         HANDLE hFile = CreateFileW(iniPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
             CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);

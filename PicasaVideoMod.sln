@@ -9,6 +9,13 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "smoke_test", "smoke_test.vc
 		{7A4C2C91-5E8B-4A1D-9B3C-1F6D2E4A8C01} = {7A4C2C91-5E8B-4A1D-9B3C-1F6D2E4A8C01}
 	EndProjectSection
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "PicasaRawHelper64", "PicasaRawHelper64.vcxproj", "{B4E91D2A-8C35-4F62-A710-3D5C8E9B2F03}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "VersionProxy", "VersionProxy.vcxproj", "{D18F4A20-6C9B-4E12-8A45-7F0C2E9B3D04}"
+	ProjectSection(ProjectDependencies) = postProject
+		{7A4C2C91-5E8B-4A1D-9B3C-1F6D2E4A8C01} = {7A4C2C91-5E8B-4A1D-9B3C-1F6D2E4A8C01}
+	EndProjectSection
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Win32 = Debug|Win32
@@ -23,6 +30,14 @@ Global
 		{9B2E6F34-3C1A-4D7E-8A5F-2C9E1B7D4A02}.Debug|Win32.Build.0 = Debug|Win32
 		{9B2E6F34-3C1A-4D7E-8A5F-2C9E1B7D4A02}.Release|Win32.ActiveCfg = Release|Win32
 		{9B2E6F34-3C1A-4D7E-8A5F-2C9E1B7D4A02}.Release|Win32.Build.0 = Release|Win32
+		{B4E91D2A-8C35-4F62-A710-3D5C8E9B2F03}.Debug|Win32.ActiveCfg = Debug|x64
+		{B4E91D2A-8C35-4F62-A710-3D5C8E9B2F03}.Debug|Win32.Build.0 = Debug|x64
+		{B4E91D2A-8C35-4F62-A710-3D5C8E9B2F03}.Release|Win32.ActiveCfg = Release|x64
+		{B4E91D2A-8C35-4F62-A710-3D5C8E9B2F03}.Release|Win32.Build.0 = Release|x64
+		{D18F4A20-6C9B-4E12-8A45-7F0C2E9B3D04}.Debug|Win32.ActiveCfg = Debug|Win32
+		{D18F4A20-6C9B-4E12-8A45-7F0C2E9B3D04}.Debug|Win32.Build.0 = Debug|Win32
+		{D18F4A20-6C9B-4E12-8A45-7F0C2E9B3D04}.Release|Win32.ActiveCfg = Release|Win32
+		{D18F4A20-6C9B-4E12-8A45-7F0C2E9B3D04}.Release|Win32.Build.0 = Release|Win32
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

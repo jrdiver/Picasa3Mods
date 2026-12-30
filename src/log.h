@@ -1,6 +1,7 @@
 #pragma once
 
 void LogInit(const wchar_t* exeName);
+void LogInitAppend(const wchar_t* tag, unsigned long sessionId);
 void LogShutdown();
 bool LogIsVerbose();
 void LogSetVerbose(bool verbose);

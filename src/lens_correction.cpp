@@ -437,25 +437,35 @@ namespace {
         std::wstring exeDir = GetExeDirW();
         if (exeDir.empty()) return TRUE;
 
-        std::wstring dir = exeDir + L"\\mods\\raw\\lensfun";
-        std::wstring pattern = dir + L"\\*.xml";
-        WIN32_FIND_DATAW fd = {};
-        HANDLE hFind = FindFirstFileW(pattern.c_str(), &fd);
-        if (hFind == INVALID_HANDLE_VALUE) {
-            return TRUE;
-        }
+        const std::wstring candidates[] = {
+            exeDir + L"\\mods\\raw\\lensfun",
+            exeDir + L"\\..\\lensfun",
+            exeDir + L"\\lensfun"
+        };
 
-        int fileCount = 0;
-        do {
-            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-                ParseLensfunFile(dir + L"\\" + fd.cFileName, g_lfProfiles);
-                ++fileCount;
+        for (const std::wstring& dir : candidates) {
+            std::wstring pattern = dir + L"\\*.xml";
+            WIN32_FIND_DATAW fd = {};
+            HANDLE hFind = FindFirstFileW(pattern.c_str(), &fd);
+            if (hFind == INVALID_HANDLE_VALUE) {
+                continue;
             }
-        } while (FindNextFileW(hFind, &fd));
-        FindClose(hFind);
 
-        LogPrintf("Lensfun DB loaded: %d XML file(s), %u lens profile(s)",
-            fileCount, static_cast<unsigned>(g_lfProfiles.size()));
+            int fileCount = 0;
+            do {
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                    ParseLensfunFile(dir + L"\\" + fd.cFileName, g_lfProfiles);
+                    ++fileCount;
+                }
+            } while (FindNextFileW(hFind, &fd));
+            FindClose(hFind);
+
+            if (fileCount > 0) {
+                LogPrintf("Lensfun DB loaded from %ls: %d XML file(s), %u lens profile(s)",
+                    dir.c_str(), fileCount, static_cast<unsigned>(g_lfProfiles.size()));
+                break;
+            }
+        }
         return TRUE;
     }
 

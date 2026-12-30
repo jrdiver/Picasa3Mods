@@ -156,6 +156,42 @@ int main() {
         std::printf("Portable LAV not present in build\\lav\\ - skipping LAV probe.\n");
     }
 
+    // 5. If version.dll proxy shim is present next to smoke_test.exe, verify forwarding works cleanly
+    wchar_t verProxyPath[MAX_PATH] = {};
+    swprintf_s(verProxyPath, L"%sversion.dll", exeDir);
+    if (GetFileAttributesW(verProxyPath) != INVALID_FILE_ATTRIBUTES) {
+        HMODULE hVer = LoadLibraryW(verProxyPath);
+        if (!hVer) {
+            std::printf("FAIL: LoadLibraryW(version.dll) err=%lu\n", GetLastError());
+            pGraph->Release();
+            CoUninitialize();
+            return 6;
+        }
+        using FnGetFileVersionInfoSizeW = DWORD (WINAPI*)(LPCWSTR, LPDWORD);
+        auto fnVerSize = reinterpret_cast<FnGetFileVersionInfoSizeW>(
+            GetProcAddress(hVer, "GetFileVersionInfoSizeW"));
+        if (!fnVerSize) {
+            std::printf("FAIL: GetFileVersionInfoSizeW missing in version.dll\n");
+            FreeLibrary(hVer);
+            pGraph->Release();
+            CoUninitialize();
+            return 6;
+        }
+        DWORD dummyHandle = 0;
+        DWORD verSize = fnVerSize(L"kernel32.dll", &dummyHandle);
+        std::printf("version.dll forwarding OK: GetFileVersionInfoSizeW(kernel32.dll)=%lu bytes\n",
+            static_cast<unsigned long>(verSize));
+        FreeLibrary(hVer);
+        if (verSize == 0) {
+            std::printf("FAIL: GetFileVersionInfoSizeW(kernel32.dll) returned 0\n");
+            pGraph->Release();
+            CoUninitialize();
+            return 6;
+        }
+    } else {
+        std::printf("version.dll not present in build\\ - skipping version proxy probe.\n");
+    }
+
     pGraph->Release();
     CoUninitialize();
 

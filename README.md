@@ -4,7 +4,7 @@ Modernizes **Google Picasa 3.9.141.259** (32-bit) via a drop-in `winmm.dll` prox
 
 - **Modern Video Playback & Thumbnails**: Restores `.mp4`, `.mov`, `.m4v`, `.3gp`, `.3g2`, `.m2v`, `.webm`, `.mts`, `.m2ts`, `.flv`, `.ogv`, `.ogg` (including H.264 and H.265/HEVC) via portable 32-bit LAV Filters.
 - **Modern MP4 Movie Export**: Routes folder movie export through FFmpeg (H.264, HEVC, or stream copy) with live progress/cancel, trim & rotation support, timestamp preservation, and automatic square-pixel fixing for anamorphic video (e.g. 16:9 DVD rips).
-- **Modern RAW Decoding & Lens Corrections**: Replaces Picasa's 2013 `dcraw` with 32-bit LibRaw — fixing newer `.orf`/`.arw`/`.dng` files, adding `.ori`, `.cr3`, `.rwl`, `.iiq`, `.gpr`, `.fff`, and applying embedded DNG `OpcodeList3` or optional Lensfun XML lens profiles.
+- **Modern RAW Decoding & Lens Corrections**: Replaces Picasa's 2013 `dcraw` with 64-bit out-of-process LibRaw in both `Picasa3.exe` and `PicasaPhotoViewer.exe` — fixing newer `.orf`/`.arw`/`.dng` files, adding `.ori`, `.cr3`, `.rwl`, `.iiq`, `.gpr`, `.fff`, and applying embedded DNG `OpcodeList3` or optional Lensfun XML lens profiles.
 
 ## Tested Dependencies
 
@@ -13,10 +13,10 @@ Modernizes **Google Picasa 3.9.141.259** (32-bit) via a drop-in `winmm.dll` prox
 | MinHook | `1.3.4` | x86 | BSD-2-Clause | Compile-time hook library (`libMinHook.x86.lib`) |
 | LAV Filters | `0.83` | x86 | GPLv2 | Portable zip; must include `LAVFilters.Dependencies.manifest` |
 | FFmpeg | `n9.1` (`win64-gpl` static) | x64 | GPLv3 | Runs as a child process, so 64-bit static `ffmpeg.exe` is recommended |
-| LibRaw | `0.22.3` | x86 | LGPL 2.1 / CDDL 1.0 | Built from source into `libraw.dll` (see below) |
+| LibRaw | `0.22.3` | x64 (primary) / x86 (optional fallback) | LGPL 2.1 / CDDL 1.0 | Upstream 64-bit `libraw.dll` runs out-of-process in `mods\raw\x64\`; 32-bit build is optional |
 | Lensfun DB | `*.xml` (optional) | N/A | CC-BY-SA 3.0 | Enables distortion/CA/vignetting profiles for `.orf`/`.arw`/`.nef`/`.cr3` |
 
-> **Building LibRaw (x86):** Upstream LibRaw only distributes 64-bit Windows binaries, so you will need to compile a 32-bit `libraw.dll` from source (automated by `.\build_libraw.ps1`).
+> **LibRaw x64 Helper vs. x86 Fallback:** The persistent 64-bit helper (`picasa_raw_helper64.exe`) uses the official upstream 64-bit Windows `libraw.dll` directly—no custom LibRaw build required. It automatically trims idle memory after 5 s, exits cleanly after 60 s idle (transparently respawning on demand), and terminates immediately when Picasa closes (Job Object + parent PID watchdog). A 32-bit `mods\raw\libraw.dll` (built via `.\build_libraw.ps1`) is only needed as an optional in-process fallback.
 >
 > **Release Bundling:** These companion libraries can be bundled in a release zip alongside their license files and upstream source links/offers (per GPL/LGPL/CC-BY-SA terms). All runtime components under `mods\` are optional and fall back cleanly if omitted (system DirectShow, legacy WMV export, or built-in `dcraw`).
 
@@ -27,11 +27,14 @@ Everything sits cleanly in `winmm.dll` and a single `mods\` folder next to `Pica
 ```text
 C:\Program Files (x86)\Google\Picasa3\
   winmm.dll
+  version.dll             (thin forwarder shim that loads winmm.dll into PicasaPhotoViewer.exe for RAW support)
   mods\
     lav\                  (portable 32-bit LAV Filters + LAVFilters.Dependencies.manifest)
     ffmpeg\ffmpeg.exe     (MP4 movie exporter)
-    raw\libraw.dll        (32-bit LibRaw decoder)
-    raw\lensfun\*.xml     (optional Lensfun XML profiles)
+    raw\x64\picasa_raw_helper64.exe  (persistent 64-bit RAW worker, auto-exits when idle or Picasa closes)
+    raw\x64\libraw.dll               (upstream 64-bit LibRaw decoder)
+    raw\libraw.dll                   (optional 32-bit in-process LibRaw fallback)
+    raw\lensfun\*.xml                (optional Lensfun XML profiles)
 ```
 
 Close Picasa 3 and run PowerShell **as Administrator**:
@@ -43,7 +46,8 @@ Close Picasa 3 and run PowerShell **as Administrator**:
 # Or pass explicit paths
 .\install.ps1 -LavDir "C:\path\to\LAVFilters-x86" `
               -FfmpegPath "C:\path\to\ffmpeg.exe" `
-              -LibRawPath "C:\path\to\libraw.dll" `
+              -LibRaw64Path "C:\path\to\LibRaw-Win64\bin\libraw.dll" `
+              -LibRawPath "C:\path\to\libraw-x86.dll" `
               -LensfunDir "C:\path\to\lensfun-db"
 ```
 
@@ -53,19 +57,19 @@ Close Picasa 3 and run PowerShell **as Administrator**:
 
 ## Building from Source
 
-Requires **Visual Studio 2026** (or Build Tools) with the **x86 (`Win32`) C++ toolset** and Windows 10 SDK.
+Requires **Visual Studio 2026** (or Build Tools) with the **x86 (`Win32`) and x64 C++ toolsets** and Windows 10 SDK.
 
-1. **Build 32-bit LibRaw (one-time)** from `..\Refernce Material and Tool\LibRaw-0.22.3-src`:
+1. **Build `winmm.dll` (x86), `version.dll` (x86), `smoke_test.exe` (x86), and `picasa_raw_helper64.exe` (x64)**:
+   - **Visual Studio:** Open `PicasaVideoMod.sln` and build `Release | Win32` (automatically builds `PicasaRawHelper64` as `Release | x64`).
+   - **Command line:** Run `.\build.ps1`.
+
+   Outputs go to `build\winmm.dll`, `build\version.dll`, `build\smoke_test.exe`, and `build\picasa_raw_helper64.exe`.
+
+2. **Optional — Build 32-bit LibRaw fallback** from `..\Refernce Material and Tool\LibRaw-0.22.3-src`:
    ```powershell
    .\build_libraw.ps1
    ```
    Outputs a self-contained `/MT` `libraw.dll` (only depends on `KERNEL32.dll` and `WS2_32.dll`).
-
-2. **Build `winmm.dll` and `smoke_test.exe`**:
-   - **Visual Studio:** Open `PicasaVideoMod.sln` and build `Release | Win32`.
-   - **Command line:** Run `.\build.ps1`.
-
-   Outputs go to `build\winmm.dll` and `build\smoke_test.exe`.
 
 ## Configuration
 
@@ -102,6 +106,9 @@ On first launch, PicasaVideoMod creates:
 | `[Raw]` | `LensCorrection` | `1` | Applies DNG `OpcodeList3` or Lensfun XML profiles from `mods\raw\lensfun\` |
 | `[Raw]` | `LensVignetting` | `1` | Linear-light radial vignetting correction |
 | `[Raw]` | `LensAutoScale` | `1` | Slightly zooms to remove black borders after distortion correction |
+| `[Raw]` | `Use64BitHelper` | `1` | `1` uses `mods\raw\x64\picasa_raw_helper64.exe`, `0` uses in-process 32-bit `libraw.dll` |
+| `[Raw]` | `HelperIdleExitSeconds` | `60` | Idle seconds before the 64-bit helper exits automatically (`0` = keep alive while Picasa runs) |
+| `[Raw]` | `HelperMaxConcurrent` | `3` | Max concurrent normal-size RAW decodes inside the 64-bit helper (`1`–`8`; >35 MP RAWs run solo) |
 
 ## Logs & Uninstall
 
@@ -109,15 +116,17 @@ Logs are written to:
 
 ```text
 %TEMP%\PicasaVideoMod_Picasa3_<pid>.log
+%TEMP%\PicasaVideoMod_PicasaPhotoViewer_<pid>.log
 %TEMP%\PicasaVideoMod_MovieThumb_<pid>.log
+%TEMP%\PicasaVideoMod_raw64_<parentPid>.log
 ```
 
 To uninstall:
 
 ```powershell
-# Remove winmm.dll only (keeps mods\)
+# Remove winmm.dll and version.dll only (keeps mods\)
 .\install.ps1 -Uninstall
 
-# Remove winmm.dll and mods\ (plus any legacy lav\ / ffmpeg\ folders)
+# Remove winmm.dll, version.dll, and mods\ (plus any legacy lav\ / ffmpeg\ folders)
 .\install.ps1 -Uninstall -RemoveMods
 ```

@@ -107,6 +107,7 @@
     <ClInclude Include="src\log.h" />
     <ClInclude Include="src\picasa_raw_hook.h" />
     <ClInclude Include="src\picasa_video_hooks.h" />
+    <ClInclude Include="src\raw_helper_protocol.h" />
     <ClInclude Include="src\winmm_proxy.h" />
   </ItemGroup>
   <ItemGroup>

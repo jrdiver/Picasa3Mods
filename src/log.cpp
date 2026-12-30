@@ -113,6 +113,55 @@ void LogInit(const wchar_t* exeName) {
         g_verboseLog ? 1 : 0);
 }
 
+void LogInitAppend(const wchar_t* tag, unsigned long sessionId) {
+    if (!g_logCsInit) {
+        InitializeCriticalSection(&g_logCs);
+        g_logCsInit = true;
+    }
+
+    wchar_t tempDir[MAX_PATH] = {};
+    DWORD tlen = GetTempPathW(MAX_PATH, tempDir);
+    if (tlen == 0 || tlen >= MAX_PATH - 64) {
+        return;
+    }
+
+    wchar_t base[64] = {};
+    if (tag && tag[0]) {
+        wcsncpy_s(base, tag, _TRUNCATE);
+        wchar_t* dot = wcsrchr(base, L'.');
+        if (dot) *dot = L'\0';
+    } else {
+        wcscpy_s(base, L"helper");
+    }
+
+    wchar_t logPath[MAX_PATH] = {};
+    swprintf_s(logPath, L"%sPicasaVideoMod_%s_%lu.log", tempDir, base, sessionId);
+
+    EnterCriticalSection(&g_logCs);
+    if (g_logFile == INVALID_HANDLE_VALUE) {
+        g_logFile = CreateFileW(
+            logPath,
+            GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr,
+            OPEN_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL,
+            nullptr);
+        if (g_logFile != INVALID_HANDLE_VALUE) {
+            LARGE_INTEGER zero = {};
+            SetFilePointerEx(g_logFile, zero, nullptr, FILE_END);
+        }
+    }
+    LeaveCriticalSection(&g_logCs);
+
+    g_verboseLog = ReadVerboseSettingFromIni();
+
+    LogPrintf("LogInitAppend attached (PID=%lu, session=%lu, verbose=%d)",
+        static_cast<unsigned long>(GetCurrentProcessId()),
+        sessionId,
+        g_verboseLog ? 1 : 0);
+}
+
 void LogShutdown() {
     if (!g_logCsInit) return;
     EnterCriticalSection(&g_logCs);
