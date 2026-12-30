@@ -30,10 +30,16 @@
     <ClCompile Include="src\log.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\mod_options_ui.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\picasa_raw_hook.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\picasa_video_hooks.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\raw_tone_match.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\winmm_proxy.cpp">
@@ -53,6 +59,12 @@
     <ClInclude Include="src\log.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\mod_options_ui.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\mod_version.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\picasa_raw_hook.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -60,6 +72,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\raw_helper_protocol.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\raw_tone_match.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\winmm_proxy.h">

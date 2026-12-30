@@ -14,6 +14,9 @@
     <ClCompile Include="src\raw_helper_main.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\raw_tone_match.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\lens_correction.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -23,6 +26,9 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\raw_helper_protocol.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\raw_tone_match.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\lens_correction.h">

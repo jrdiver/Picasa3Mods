@@ -18,6 +18,8 @@ struct FfmpegExportConfig {
 
 bool InitFfmpegExport();
 bool IsFfmpegExportActive();
+std::wstring GetFfmpegResolvedPath();
+std::wstring GetActiveIniPath();
 void SetExportProgressHooks(uintptr_t reportProgressAddr, uintptr_t cancelEventPtrAddr);
 void SetCurrentExportProgressCtx(void* ctx);
 int RunFfmpegMovieExport(

@@ -36,13 +36,32 @@ namespace {
         return TRUE;
     }
 
-    inline uint8_t ApplyGainLinear(uint8_t srgbVal, float gain) {
-        float lin = g_srgbToLin[srgbVal] * gain;
-        if (lin <= 0.0f) return 0;
-        if (lin >= 1.0f) return 255;
-        int idx = static_cast<int>(lin * 4095.0f + 0.5f);
-        if (idx > 4095) idx = 4095;
-        return g_linToSrgb[idx];
+    inline void ApplyVignetteGainRgb(uint8_t& rVal, uint8_t& gVal, uint8_t& bVal, float gain) {
+        float rL = g_srgbToLin[rVal] * gain;
+        float gL = g_srgbToLin[gVal] * gain;
+        float bL = g_srgbToLin[bVal] * gain;
+        const float mx = std::max(rL, std::max(gL, bL));
+        if (mx > 1.0f) {
+            const float yL = 0.2126f * rL + 0.7152f * gL + 0.0722f * bL;
+            if (yL >= 1.0f || mx <= yL + 1e-5f) {
+                rL = gL = bL = 1.0f;
+            } else {
+                const float t = std::clamp((1.0f - yL) / (mx - yL), 0.0f, 1.0f);
+                rL = yL + t * (rL - yL);
+                gL = yL + t * (gL - yL);
+                bL = yL + t * (bL - yL);
+            }
+        }
+        auto toSrgb = [](float lin) -> uint8_t {
+            if (lin <= 0.0f) return 0;
+            if (lin >= 1.0f) return 255;
+            int idx = static_cast<int>(lin * 4095.0f + 0.5f);
+            if (idx > 4095) idx = 4095;
+            return g_linToSrgb[idx];
+        };
+        rVal = toSrgb(rL);
+        gVal = toSrgb(gL);
+        bVal = toSrgb(bL);
     }
 
     // --- DNG OpcodeList3 structures ---
@@ -845,9 +864,7 @@ namespace {
                         const double* k = job.dng.vig.k;
                         double gainD = 1.0 + r2 * (k[0] + r2 * (k[1] + r2 * (k[2] + r2 * (k[3] + r2 * k[4]))));
                         float gain = static_cast<float>(std::clamp(gainD, 0.25, 4.0));
-                        rVal = ApplyGainLinear(rVal, gain);
-                        gVal = ApplyGainLinear(gVal, gain);
-                        bVal = ApplyGainLinear(bVal, gain);
+                        ApplyVignetteGainRgb(rVal, gVal, bVal, gain);
                     }
 
                     dst[0] = bVal;
@@ -925,9 +942,7 @@ namespace {
                     double denom = 1.0 + rv2 * (job.lfVig.k1 + rv2 * (job.lfVig.k2 + rv2 * job.lfVig.k3));
                     if (denom < 0.2) denom = 0.2;
                     float gain = static_cast<float>(std::clamp(1.0 / denom, 0.5, 4.0));
-                    rVal = ApplyGainLinear(rVal, gain);
-                    gVal = ApplyGainLinear(gVal, gain);
-                    bVal = ApplyGainLinear(bVal, gain);
+                    ApplyVignetteGainRgb(rVal, gVal, bVal, gain);
                 }
 
                 dst[0] = bVal;

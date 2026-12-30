@@ -9,7 +9,7 @@
 namespace RawHelperProto {
 
 constexpr uint32_t kMagic    = 0x50524831u; // 'PRH1'
-constexpr uint32_t kVersion  = 1u;
+constexpr uint32_t kVersion  = 2u;
 constexpr uint32_t kAckMagic = 0x41434B31u; // 'ACK1'
 constexpr uint32_t kMaxPathChars = 32768u;
 
@@ -35,8 +35,9 @@ enum Flags : uint32_t {
     RAW_FLAG_PREVIEW_HALF     = 1u << 3,
     RAW_FLAG_FORCE_HALF_SIZE  = 1u << 4,
     RAW_FLAG_LENS_CORRECTION  = 1u << 5,
-    RAW_FLAG_LENS_VIGNETTING  = 1u << 6,
-    RAW_FLAG_LENS_AUTO_SCALE  = 1u << 7
+    RAW_FLAG_LENS_VIGNETTING   = 1u << 6,
+    RAW_FLAG_LENS_AUTO_SCALE   = 1u << 7,
+    RAW_FLAG_MATCH_CAMERA_LOOK = 1u << 8
 };
 
 #pragma pack(push, 4)
@@ -50,6 +51,7 @@ struct RawHelperRequest {
     int32_t  demosaicQuality;
     int32_t  arg1;
     float    waveletDenoise;
+    float    exposureEV;     // User exposure bias in EV (added to camera baseline EV)
     uint32_t pathChars;      // UTF-16 code units immediately following header (excluding NUL)
     uint64_t inMemBytes;     // Non-zero when input RAW bytes are provided via inShmName
     wchar_t  inShmName[64];  // NUL-terminated mapping name for in-memory RAW input
@@ -76,7 +78,7 @@ struct RawHelperResponse {
 #pragma pack(pop)
 
 static_assert(sizeof(wchar_t) == 2, "Expected 16-bit wchar_t on Windows");
-static_assert(sizeof(RawHelperRequest) == 176, "RawHelperRequest layout mismatch");
+static_assert(sizeof(RawHelperRequest) == 180, "RawHelperRequest layout mismatch");
 static_assert(sizeof(RawHelperResponse) == 312, "RawHelperResponse layout mismatch");
 
 inline bool PipeReadExact(HANDLE hPipe, void* buffer, DWORD byteCount) {

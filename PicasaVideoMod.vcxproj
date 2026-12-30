@@ -63,7 +63,7 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <ModuleDefinitionFile>src\winmm.def</ModuleDefinitionFile>
       <ImportLibrary>$(OutDir)winmm_proxy_build.lib</ImportLibrary>
-      <AdditionalDependencies>..\Refernce Material and Tool\MinHook_134_lib\lib\libMinHook.x86.lib;ole32.lib;uuid.lib;strmiids.lib;user32.lib;kernel32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>..\Refernce Material and Tool\MinHook_134_lib\lib\libMinHook.x86.lib;ole32.lib;windowscodecs.lib;uuid.lib;strmiids.lib;user32.lib;gdi32.lib;comctl32.lib;shell32.lib;kernel32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
@@ -87,7 +87,7 @@
       <GenerateDebugInformation>false</GenerateDebugInformation>
       <ModuleDefinitionFile>src\winmm.def</ModuleDefinitionFile>
       <ImportLibrary>$(OutDir)winmm_proxy_build.lib</ImportLibrary>
-      <AdditionalDependencies>..\Refernce Material and Tool\MinHook_134_lib\lib\libMinHook.x86.lib;ole32.lib;uuid.lib;strmiids.lib;user32.lib;kernel32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>..\Refernce Material and Tool\MinHook_134_lib\lib\libMinHook.x86.lib;ole32.lib;windowscodecs.lib;uuid.lib;strmiids.lib;user32.lib;gdi32.lib;comctl32.lib;shell32.lib;kernel32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -96,8 +96,10 @@
     <ClCompile Include="src\ffmpeg_export.cpp" />
     <ClCompile Include="src\lens_correction.cpp" />
     <ClCompile Include="src\log.cpp" />
+    <ClCompile Include="src\mod_options_ui.cpp" />
     <ClCompile Include="src\picasa_raw_hook.cpp" />
     <ClCompile Include="src\picasa_video_hooks.cpp" />
+    <ClCompile Include="src\raw_tone_match.cpp" />
     <ClCompile Include="src\winmm_proxy.cpp" />
   </ItemGroup>
   <ItemGroup>
@@ -105,9 +107,12 @@
     <ClInclude Include="src\ffmpeg_export.h" />
     <ClInclude Include="src\lens_correction.h" />
     <ClInclude Include="src\log.h" />
+    <ClInclude Include="src\mod_options_ui.h" />
+    <ClInclude Include="src\mod_version.h" />
     <ClInclude Include="src\picasa_raw_hook.h" />
     <ClInclude Include="src\picasa_video_hooks.h" />
     <ClInclude Include="src\raw_helper_protocol.h" />
+    <ClInclude Include="src\raw_tone_match.h" />
     <ClInclude Include="src\winmm_proxy.h" />
   </ItemGroup>
   <ItemGroup>

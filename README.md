@@ -73,19 +73,21 @@ Requires **Visual Studio 2026** (or Build Tools) with the **x86 (`Win32`) and x6
 
 ## Configuration
 
-On first launch, PicasaVideoMod creates:
+Open the built-in Options dialog from **`Tools` → `PicasaMod Options...`** (or press **`Ctrl+Shift+M`**) to check live library status and adjust RAW, lens correction, and FFmpeg export settings.
+
+Settings are stored in:
 
 ```text
-%LOCALAPPDATA%\PicasaVideoMod\PicasaVideoMod.ini
+%LOCALAPPDATA%\PicasaMod\PicasaMod.ini
 ```
 
-`[Export]` and `[Raw]` tuning options reload automatically without restarting Picasa (changing `VerboseLog`, `Engine`, or `EnableLibRaw` requires a restart).
+`[Export]` and `[Raw]` tuning options reload automatically without restarting Picasa (changing `VerboseLog`, `Engine`, `EnableLibRaw`, or `Use64BitHelper` requires a restart).
 
 | Section | Key | Default | Description |
 | --- | --- | --- | --- |
 | `[General]` | `VerboseLog` | `0` | `1` enables detailed DirectShow graph, FFmpeg command, and RAW/lens timing logs |
 | `[Export]` | `Engine` | `ffmpeg` | `ffmpeg` (MP4) or `wmv` (legacy WMV fallback) |
-| `[Export]` | `FfmpegPath` | *(blank)* | Explicit path to `ffmpeg.exe` (blank auto-checks `mods\ffmpeg\`, legacy paths, and `PATH`) |
+| `[Export]` | `FfmpegPath` | *(blank)* | Explicit path to `ffmpeg.exe` (blank auto-checks `mods\ffmpeg\`, `%LOCALAPPDATA%\PicasaMod\ffmpeg\`, and `PATH`) |
 | `[Export]` | `Mode` | `h264` | `h264`, `hevc`, or `copy` (falls back to `h264` if rotated or incompatible with MP4) |
 | `[Export]` | `Crf` | `18` | Quality for `h264`/`hevc` (`0`–`51`, lower is better) |
 | `[Export]` | `Preset` | `medium` | `libx264`/`libx265` speed preset |
@@ -97,7 +99,7 @@ On first launch, PicasaVideoMod creates:
 | `[Raw]` | `EnableLibRaw` | `1` | `1` uses `mods\raw\libraw.dll`, `0` uses legacy `dcraw` |
 | `[Raw]` | `UseCameraWB` | `1` | `1` = camera As-Shot WB, `0` = auto WB |
 | `[Raw]` | `AutoBright` | `0` | `0` preserves dark exposures/night skies; `1` enables dcraw auto brightness |
-| `[Raw]` | `HighlightMode` | `2` | `0`=clip, `1`=unclip, `2`=blend, `3`–`9`=rebuild |
+| `[Raw]` | `HighlightMode` | `0` | `0`=clip (clean neutral whites), `1`=unclip, `2`=blend, `3`–`9`=rebuild |
 | `[Raw]` | `FbddNoiseReduction` | `1` | Pre-demosaic NR: `0`=off, `1`=light, `2`=full |
 | `[Raw]` | `WaveletDenoise` | `0` | Wavelet denoise threshold (`0`=off; try `100`–`400` for high-ISO grain) |
 | `[Raw]` | `DemosaicQuality` | `2` | `0`=linear, `2`=PPG (fast), `3`=AHD, `11`=DHT, `12`=AAHD |
@@ -106,6 +108,8 @@ On first launch, PicasaVideoMod creates:
 | `[Raw]` | `LensCorrection` | `1` | Applies DNG `OpcodeList3` or Lensfun XML profiles from `mods\raw\lensfun\` |
 | `[Raw]` | `LensVignetting` | `1` | Linear-light radial vignetting correction |
 | `[Raw]` | `LensAutoScale` | `1` | Slightly zooms to remove black borders after distortion correction |
+| `[Raw]` | `MatchCameraLook` | `1` | Matches decoded RAW tone curve toward the embedded camera JPEG preview (clamped for night shots) |
+| `[Raw]` | `ExposureEV` | `0.0` | Manual exposure bias in EV (`-3.0` to `+3.0`, added on top of DNG/camera baseline EV) |
 | `[Raw]` | `Use64BitHelper` | `1` | `1` uses `mods\raw\x64\picasa_raw_helper64.exe`, `0` uses in-process 32-bit `libraw.dll` |
 | `[Raw]` | `HelperIdleExitSeconds` | `60` | Idle seconds before the 64-bit helper exits automatically (`0` = keep alive while Picasa runs) |
 | `[Raw]` | `HelperMaxConcurrent` | `3` | Max concurrent normal-size RAW decodes inside the 64-bit helper (`1`–`8`; >35 MP RAWs run solo) |
@@ -115,10 +119,10 @@ On first launch, PicasaVideoMod creates:
 Logs are written to:
 
 ```text
-%TEMP%\PicasaVideoMod_Picasa3_<pid>.log
-%TEMP%\PicasaVideoMod_PicasaPhotoViewer_<pid>.log
-%TEMP%\PicasaVideoMod_MovieThumb_<pid>.log
-%TEMP%\PicasaVideoMod_raw64_<parentPid>.log
+%TEMP%\PicasaMod_Picasa3_<pid>.log
+%TEMP%\PicasaMod_PicasaPhotoViewer_<pid>.log
+%TEMP%\PicasaMod_MovieThumb_<pid>.log
+%TEMP%\PicasaMod_raw64_<parentPid>.log
 ```
 
 To uninstall:
@@ -127,6 +131,6 @@ To uninstall:
 # Remove winmm.dll and version.dll only (keeps mods\)
 .\install.ps1 -Uninstall
 
-# Remove winmm.dll, version.dll, and mods\ (plus any legacy lav\ / ffmpeg\ folders)
+# Remove winmm.dll, version.dll, and mods\
 .\install.ps1 -Uninstall -RemoveMods
 ```

@@ -16,6 +16,7 @@
 #include "libraw/libraw.h"
 
 #include "lens_correction.h"
+#include "raw_tone_match.h"
 #include "log.h"
 #include "raw_helper_protocol.h"
 
@@ -566,8 +567,16 @@ void HandleClientRequest(HANDLE hPipe) {
             if (thumb) g_lr.clear_mem(thumb);
         }
         g_lr.adjust_sizes_info_only(lr);
-        resp.origW = static_cast<int>(lr->sizes.iwidth);
-        resp.origH = static_cast<int>(lr->sizes.iheight);
+        // Match Picasa/PhotoViewer dcraw (0x00467398 / 0x008CD698): when extractThumb != 0,
+        // dcraw returns unrotated sensor dimensions in *outW/*outH so the caller's
+        // (*outW > *outH) == (jpegW > jpegH) check triggers EXIF rotation and resets tag 0xD to 1.
+        int thumbOrigW = static_cast<int>(lr->sizes.iwidth);
+        int thumbOrigH = static_cast<int>(lr->sizes.iheight);
+        if (lr->sizes.flip & 4) {
+            std::swap(thumbOrigW, thumbOrigH);
+        }
+        resp.origW = thumbOrigW;
+        resp.origH = thumbOrigH;
         resp.status = RawHelperProto::RAW_STATUS_OK;
         g_lr.close(lr);
     } else if (req.op == RawHelperProto::RAW_OP_DECODE) {
@@ -579,6 +588,7 @@ void HandleClientRequest(HANDLE hPipe) {
         const bool lensCorr        = (req.flags & RawHelperProto::RAW_FLAG_LENS_CORRECTION) != 0;
         const bool lensVig         = (req.flags & RawHelperProto::RAW_FLAG_LENS_VIGNETTING) != 0;
         const bool lensAutoScale   = (req.flags & RawHelperProto::RAW_FLAG_LENS_AUTO_SCALE) != 0;
+        const bool matchCameraLook = (req.flags & RawHelperProto::RAW_FLAG_MATCH_CAMERA_LOOK) != 0;
 
         const int rawMaxDim = (origW > origH) ? origW : origH;
         const uint64_t rawPixels = static_cast<uint64_t>(origW > 0 ? origW : 0) *
@@ -616,6 +626,7 @@ void HandleClientRequest(HANDLE hPipe) {
         lr->params.threshold = (req.waveletDenoise > 0.0f) ? req.waveletDenoise : 0.0f;
         lr->params.user_qual = std::clamp(req.demosaicQuality, 0, 12);
         lr->params.half_size = useHalfSize ? 1 : 0;
+        ConfigureLibRawExposure(lr, autoBright, req.exposureEV);
 
         int rc = g_lr.unpack(lr);
         if (rc != LIBRAW_SUCCESS) {
@@ -646,6 +657,23 @@ void HandleClientRequest(HANDLE hPipe) {
                     SafeStrError(resp.librawErr), displayName.c_str());
                 g_lr.close(lr);
             } else {
+                // Compute optional tone-matching LUT against the embedded JPEG BEFORE recycling datastream.
+                uint8_t toneLut[256] = {};
+                bool hasToneLut = false;
+                if (matchCameraLook && !autoBright) {
+                    if (g_lr.unpack_thumb(lr) == LIBRAW_SUCCESS) {
+                        int thErr = 0;
+                        libraw_processed_image_t* thumb = g_lr.make_mem_thumb(lr, &thErr);
+                        if (thumb && thumb->type == LIBRAW_IMAGE_JPEG && thumb->data_size > 0) {
+                            hasToneLut = ComputeMatchedToneLutFromJpeg(
+                                thumb->data, thumb->data_size,
+                                img->data, img->width, img->height, img->colors,
+                                toneLut);
+                        }
+                        if (thumb) g_lr.clear_mem(thumb);
+                    }
+                }
+
                 // Free LibRaw's large 16-bit scratch image before creating output shared memory.
                 if (g_lr.free_image) g_lr.free_image(lr);
                 if (g_lr.recycle_datastream) g_lr.recycle_datastream(lr);
@@ -686,6 +714,9 @@ void HandleClientRequest(HANDLE hPipe) {
                             lr, img->data, w, h, img->colors, dstBase, w, lensOpts);
                         if (!lensApplied) {
                             ConvertRgbToBgrx(img->data, w, h, img->colors, dstBase);
+                        }
+                        if (hasToneLut) {
+                            ApplyToneLutToBgrx(dstBase, w, h, w, toneLut);
                         }
 
                         UnmapViewOfFile(dstBase);

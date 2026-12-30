@@ -26,8 +26,6 @@ $destHelper64 = Join-Path $destMods 'raw\x64\picasa_raw_helper64.exe'
 $destLibRaw64 = Join-Path $destMods 'raw\x64\libraw.dll'
 $builtHelper64 = Join-Path $projDir 'build\picasa_raw_helper64.exe'
 $destLensfun  = Join-Path $destMods 'raw\lensfun'
-$legacyLav    = Join-Path $TargetDir 'lav'
-$legacyFfmpeg = Join-Path $TargetDir 'ffmpeg'
 
 if ($Uninstall) {
     foreach ($f in @($destDll, $destVerDll)) {
@@ -39,13 +37,11 @@ if ($Uninstall) {
         }
     }
     if ($RemoveMods) {
-        foreach ($d in @($destMods, $legacyLav, $legacyFfmpeg)) {
-            if (Test-Path $d) {
-                Remove-Item -Recurse -Force $d
-                Write-Host "Removed $d"
-            }
+        if (Test-Path $destMods) {
+            Remove-Item -Recurse -Force $destMods
+            Write-Host "Removed $destMods"
         }
-    } elseif ((Test-Path $destMods) -or (Test-Path $legacyLav) -or (Test-Path $legacyFfmpeg)) {
+    } elseif (Test-Path $destMods) {
         Write-Host "Note: Companion folders kept under $destMods (delete manually or re-run with -Uninstall -RemoveMods)."
     }
     return
@@ -90,11 +86,6 @@ if ($resolvedLavDir -ne '') {
     Write-Host "Tip: Either install 32-bit LAV Filters system-wide, or unzip LAVFilters-x86.zip into $destLav"
 }
 
-if ((Test-Path (Join-Path $destLav 'LAVSplitter.ax')) -and (Test-Path $legacyLav)) {
-    Remove-Item -Recurse -Force $legacyLav
-    Write-Host "Cleaned up legacy folder: $legacyLav"
-}
-
 # --- FFmpeg -> <Picasa3>\mods\ffmpeg\ffmpeg.exe ---
 $resolvedFfmpeg = ''
 if ($FfmpegPath -ne '') {
@@ -126,11 +117,6 @@ if ($resolvedFfmpeg -ne '') {
 } else {
     Write-Host "Tip: For modern MP4 movie export, place ffmpeg.exe at $destFfmpeg (or put ffmpeg.exe in PATH), or re-run with -FfmpegPath."
     Write-Host "     Without ffmpeg.exe, PicasaVideoMod falls back cleanly to Picasa's legacy WMV exporter."
-}
-
-if ((Test-Path -PathType Leaf $destFfmpeg) -and (Test-Path $legacyFfmpeg)) {
-    Remove-Item -Recurse -Force $legacyFfmpeg
-    Write-Host "Cleaned up legacy folder: $legacyFfmpeg"
 }
 
 # --- 64-bit LibRaw helper -> <Picasa3>\mods\raw\x64\ ---
@@ -223,4 +209,4 @@ if ($resolvedLensfunDir -ne '') {
     Write-Host "     drop Lensfun XML files (e.g. mil-olympus.xml, mil-sony.xml) into $toolsDir\lensfun-db\ and re-run .\install.ps1."
 }
 
-Write-Host "Config file (auto-created on first Picasa launch): $env:LOCALAPPDATA\PicasaVideoMod\PicasaVideoMod.ini"
+Write-Host "Config file (auto-created on first Picasa launch): $env:LOCALAPPDATA\PicasaMod\PicasaMod.ini"

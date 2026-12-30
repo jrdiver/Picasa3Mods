@@ -7,6 +7,7 @@
 #include "picasa_video_hooks.h"
 #include "picasa_raw_hook.h"
 #include "dshow_lav_hook.h"
+#include "mod_options_ui.h"
 
 namespace {
     bool g_hooksInstalled = false;
@@ -43,6 +44,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
             } else {
                 if (isPicasa) {
                     InstallPicasaVideoHooks();
+                    InstallModOptionsUi();
                 }
                 if (isPhotoViewer) {
                     InstallPhotoViewerRawHooks(reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)));
@@ -60,6 +62,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         }
     } else if (ul_reason_for_call == DLL_PROCESS_DETACH) {
         if (g_hooksInstalled && lpReserved == nullptr) {
+            ShutdownModOptionsUi();
             ShutdownPicasaRawHelper();
             MH_DisableHook(MH_ALL_HOOKS);
             MH_Uninitialize();

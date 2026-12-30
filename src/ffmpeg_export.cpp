@@ -111,12 +111,12 @@ namespace {
         }
 
         static const char kDefaultIni[] =
-            "; PicasaVideoMod configuration\r\n"
+            "; PicasaMod configuration\r\n"
             "; Changes under [Export] are reloaded automatically on every export (no restart needed).\r\n"
             "; Note: Changing VerboseLog or Engine requires restarting Picasa 3.\r\n"
             "\r\n"
             "[General]\r\n"
-            "; 1 = enable detailed DirectShow graph/hook tracing in %TEMP%\\PicasaVideoMod_*.log\r\n"
+            "; 1 = enable detailed DirectShow graph/hook tracing in %TEMP%\\PicasaMod_*.log\r\n"
             "VerboseLog=0\r\n"
             "\r\n"
             "[Export]\r\n"
@@ -126,10 +126,8 @@ namespace {
             "\r\n"
             "; Optional explicit path to ffmpeg.exe. Leave blank to auto-detect:\r\n"
             ";   1) <Picasa3>\\mods\\ffmpeg\\ffmpeg.exe\r\n"
-            ";   2) <Picasa3>\\ffmpeg\\ffmpeg.exe (legacy)\r\n"
-            ";   3) <Picasa3>\\ffmpeg.exe (legacy)\r\n"
-            ";   4) %LOCALAPPDATA%\\PicasaVideoMod\\ffmpeg\\ffmpeg.exe\r\n"
-            ";   5) ffmpeg.exe in PATH\r\n"
+            ";   2) %LOCALAPPDATA%\\PicasaMod\\ffmpeg\\ffmpeg.exe\r\n"
+            ";   3) ffmpeg.exe in PATH\r\n"
             "FfmpegPath=\r\n"
             "\r\n"
             "; Encoding mode: h264 | hevc | copy\r\n"
@@ -164,8 +162,8 @@ namespace {
             "UseCameraWB=1\r\n"
             "; 0 = preserve dark exposures/night skies (recommended), 1 = dcraw auto brightness\r\n"
             "AutoBright=0\r\n"
-            "; Highlight recovery: 0=clip, 1=unclip, 2=blend (default, reduces magenta highlights), 3-9=rebuild\r\n"
-            "HighlightMode=2\r\n"
+            "; Highlight recovery: 0=clip (default, clean neutral whites), 1=unclip, 2=blend, 3-9=rebuild\r\n"
+            "HighlightMode=0\r\n"
             "; Pre-demosaic FBDD noise reduction: 0=off, 1=light (default), 2=full\r\n"
             "FbddNoiseReduction=1\r\n"
             "; Wavelet denoise threshold (0 = off, try 100-400 for grainy high-ISO shots)\r\n"
@@ -182,6 +180,10 @@ namespace {
             "LensVignetting=1\r\n"
             "; 1 = auto-zoom slightly to eliminate black edges after distortion correction\r\n"
             "LensAutoScale=1\r\n"
+            "; 1 = match decoded RAW tone curve toward embedded camera JPEG preview (clamped for night shots)\r\n"
+            "MatchCameraLook=1\r\n"
+            "; Manual exposure bias in EV (-3.0 to +3.0, added on top of camera baseline exposure)\r\n"
+            "ExposureEV=0.0\r\n"
             "; 1 = use persistent 64-bit out-of-process LibRaw helper (mods\\raw\\x64\\picasa_raw_helper64.exe)\r\n"
             "Use64BitHelper=1\r\n"
             "; Idle seconds before the 64-bit RAW helper exits automatically (0 = keep alive while Picasa runs)\r\n"
@@ -207,9 +209,9 @@ namespace {
 
     std::wstring DetermineIniPath() {
         std::wstring localAppData = GetLocalAppDataDir();
-        std::wstring primary = localAppData.empty() ? L"" : (localAppData + L"\\PicasaVideoMod\\PicasaVideoMod.ini");
+        std::wstring primary = localAppData.empty() ? L"" : (localAppData + L"\\PicasaMod\\PicasaMod.ini");
         std::wstring exeDir = GetExeDirectory();
-        std::wstring fallback = exeDir.empty() ? L"" : (exeDir + L"\\PicasaVideoMod.ini");
+        std::wstring fallback = exeDir.empty() ? L"" : (exeDir + L"\\PicasaMod.ini");
 
         if (!primary.empty() && FileExistsW(primary)) {
             return primary;
@@ -257,15 +259,11 @@ namespace {
         if (!exeDir.empty()) {
             std::wstring candMod = exeDir + L"\\mods\\ffmpeg\\ffmpeg.exe";
             if (FileExistsW(candMod)) return candMod;
-            std::wstring cand1 = exeDir + L"\\ffmpeg\\ffmpeg.exe";
-            if (FileExistsW(cand1)) return cand1;
-            std::wstring cand2 = exeDir + L"\\ffmpeg.exe";
-            if (FileExistsW(cand2)) return cand2;
         }
 
         std::wstring localAppData = GetLocalAppDataDir();
         if (!localAppData.empty()) {
-            std::wstring cand3 = localAppData + L"\\PicasaVideoMod\\ffmpeg\\ffmpeg.exe";
+            std::wstring cand3 = localAppData + L"\\PicasaMod\\ffmpeg\\ffmpeg.exe";
             if (FileExistsW(cand3)) return cand3;
         }
 
@@ -712,6 +710,17 @@ namespace {
         return (outExitCode == 0) ? kExportResultOk : kExportResultError;
     }
 } // namespace
+
+std::wstring GetFfmpegResolvedPath() {
+    return g_resolvedFfmpegPath;
+}
+
+std::wstring GetActiveIniPath() {
+    if (g_activeIniPath.empty()) {
+        g_activeIniPath = DetermineIniPath();
+    }
+    return g_activeIniPath;
+}
 
 bool InitFfmpegExport() {
     g_activeIniPath = DetermineIniPath();

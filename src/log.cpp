@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include "log.h"
+#include "mod_version.h"
 
 namespace {
     CRITICAL_SECTION g_logCs;
@@ -22,7 +23,7 @@ namespace {
         DWORD len = GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH);
         if (len > 0 && len < MAX_PATH - 48) {
             wchar_t primary[MAX_PATH] = {};
-            swprintf_s(primary, L"%s\\PicasaVideoMod\\PicasaVideoMod.ini", localAppData);
+            swprintf_s(primary, L"%s\\PicasaMod\\PicasaMod.ini", localAppData);
             if (FileExistsSimple(primary)) {
                 return GetPrivateProfileIntW(L"General", L"VerboseLog", 0, primary) != 0;
             }
@@ -35,7 +36,7 @@ namespace {
             if (slash) {
                 slash[1] = L'\0';
                 wchar_t fallback[MAX_PATH] = {};
-                swprintf_s(fallback, L"%sPicasaVideoMod.ini", exePath);
+                swprintf_s(fallback, L"%sPicasaMod.ini", exePath);
                 if (FileExistsSimple(fallback)) {
                     return GetPrivateProfileIntW(L"General", L"VerboseLog", 0, fallback) != 0;
                 }
@@ -90,7 +91,7 @@ void LogInit(const wchar_t* exeName) {
     }
 
     wchar_t logPath[MAX_PATH] = {};
-    swprintf_s(logPath, L"%sPicasaVideoMod_%s_%lu.log",
+    swprintf_s(logPath, L"%sPicasaMod_%s_%lu.log",
         tempDir, base, static_cast<unsigned long>(GetCurrentProcessId()));
 
     EnterCriticalSection(&g_logCs);
@@ -108,7 +109,7 @@ void LogInit(const wchar_t* exeName) {
 
     g_verboseLog = ReadVerboseSettingFromIni();
 
-    LogPrintf("PicasaVideoMod initialized (PID=%lu, verbose=%d)",
+    LogPrintf(PICASAMOD_NAME_A " v" PICASAMOD_VERSION_A " initialized (PID=%lu, verbose=%d)",
         static_cast<unsigned long>(GetCurrentProcessId()),
         g_verboseLog ? 1 : 0);
 }
@@ -135,7 +136,7 @@ void LogInitAppend(const wchar_t* tag, unsigned long sessionId) {
     }
 
     wchar_t logPath[MAX_PATH] = {};
-    swprintf_s(logPath, L"%sPicasaVideoMod_%s_%lu.log", tempDir, base, sessionId);
+    swprintf_s(logPath, L"%sPicasaMod_%s_%lu.log", tempDir, base, sessionId);
 
     EnterCriticalSection(&g_logCs);
     if (g_logFile == INVALID_HANDLE_VALUE) {

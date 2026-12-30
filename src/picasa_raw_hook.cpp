@@ -13,6 +13,7 @@
 #include "MinHook.h"
 #include "picasa_raw_hook.h"
 #include "lens_correction.h"
+#include "raw_tone_match.h"
 #include "log.h"
 #include "raw_helper_protocol.h"
 
@@ -167,7 +168,7 @@ namespace {
     struct RawConfig {
         bool useCameraWB = true;
         bool autoBright = false;
-        int highlightMode = 2;
+        int highlightMode = 0;
         int fbddNoiseReduction = 1;
         float waveletDenoise = 0.0f;
         int demosaicQuality = 2;
@@ -176,6 +177,8 @@ namespace {
         bool lensCorrection = true;
         bool lensVignetting = true;
         bool lensAutoScale = true;
+        bool matchCameraLook = true;
+        float exposureEV = 0.0f;
         bool use64BitHelper = true;
         int helperIdleExitSeconds = 60;
         int helperMaxConcurrent = 3;
@@ -200,12 +203,12 @@ namespace {
         wchar_t localAppData[MAX_PATH] = {};
         DWORD len = GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH);
         if (len > 0 && len < MAX_PATH - 48) {
-            std::wstring primary = std::wstring(localAppData, len) + L"\\PicasaVideoMod\\PicasaVideoMod.ini";
+            std::wstring primary = std::wstring(localAppData, len) + L"\\PicasaMod\\PicasaMod.ini";
             if (FileExistsW(primary)) return primary;
         }
         std::wstring exeDir = GetExeDir();
         if (!exeDir.empty()) {
-            std::wstring fallback = exeDir + L"\\PicasaVideoMod.ini";
+            std::wstring fallback = exeDir + L"\\PicasaMod.ini";
             if (FileExistsW(fallback)) return fallback;
         }
         return L"";
@@ -217,7 +220,7 @@ namespace {
         if (ini.empty()) return cfg;
         cfg.useCameraWB = GetPrivateProfileIntW(L"Raw", L"UseCameraWB", 1, ini.c_str()) != 0;
         cfg.autoBright = GetPrivateProfileIntW(L"Raw", L"AutoBright", 0, ini.c_str()) != 0;
-        cfg.highlightMode = static_cast<int>(GetPrivateProfileIntW(L"Raw", L"HighlightMode", 2, ini.c_str()));
+        cfg.highlightMode = static_cast<int>(GetPrivateProfileIntW(L"Raw", L"HighlightMode", 0, ini.c_str()));
         if (cfg.highlightMode < 0) cfg.highlightMode = 0;
         if (cfg.highlightMode > 9) cfg.highlightMode = 9;
         cfg.fbddNoiseReduction = static_cast<int>(GetPrivateProfileIntW(L"Raw", L"FbddNoiseReduction", 1, ini.c_str()));
@@ -235,6 +238,12 @@ namespace {
         cfg.lensCorrection = GetPrivateProfileIntW(L"Raw", L"LensCorrection", 1, ini.c_str()) != 0;
         cfg.lensVignetting = GetPrivateProfileIntW(L"Raw", L"LensVignetting", 1, ini.c_str()) != 0;
         cfg.lensAutoScale = GetPrivateProfileIntW(L"Raw", L"LensAutoScale", 1, ini.c_str()) != 0;
+        cfg.matchCameraLook = GetPrivateProfileIntW(L"Raw", L"MatchCameraLook", 1, ini.c_str()) != 0;
+        wchar_t evBuf[64] = {};
+        GetPrivateProfileStringW(L"Raw", L"ExposureEV", L"0.0", evBuf, 64, ini.c_str());
+        cfg.exposureEV = static_cast<float>(wcstod(evBuf, nullptr));
+        if (cfg.exposureEV < -3.0f) cfg.exposureEV = -3.0f;
+        if (cfg.exposureEV > 3.0f) cfg.exposureEV = 3.0f;
         cfg.use64BitHelper = GetPrivateProfileIntW(L"Raw", L"Use64BitHelper", 1, ini.c_str()) != 0;
         cfg.helperIdleExitSeconds = static_cast<int>(GetPrivateProfileIntW(L"Raw", L"HelperIdleExitSeconds", 60, ini.c_str()));
         if (cfg.helperIdleExitSeconds < 0) cfg.helperIdleExitSeconds = 0;
@@ -289,14 +298,8 @@ namespace {
         std::wstring exeDir = GetExeDir();
         if (exeDir.empty()) return false;
 
-        std::wstring candMod = exeDir + L"\\mods\\raw\\libraw.dll";
-        std::wstring candRoot = exeDir + L"\\libraw.dll";
-        std::wstring dllPath;
-        if (FileExistsW(candMod)) {
-            dllPath = candMod;
-        } else if (FileExistsW(candRoot)) {
-            dllPath = candRoot;
-        } else {
+        std::wstring dllPath = exeDir + L"\\mods\\raw\\libraw.dll";
+        if (!FileExistsW(dllPath)) {
             LogVerbosePrintf("LibRaw: libraw.dll not found under mods\\raw\\ -> using legacy dcraw");
             return false;
         }
@@ -513,7 +516,7 @@ namespace {
         const DWORD selfPid = GetCurrentProcessId();
         const uint32_t gen = ++g_helperGen;
         wchar_t pipeBuf[128] = {};
-        swprintf_s(pipeBuf, L"\\\\.\\pipe\\PicasaVideoMod_Raw64_%lu_%u",
+        swprintf_s(pipeBuf, L"\\\\.\\pipe\\PicasaMod_Raw64_%lu_%u",
             static_cast<unsigned long>(selfPid), gen);
         std::wstring pipeName(pipeBuf);
 
@@ -677,6 +680,7 @@ namespace {
         if (cfg.lensCorrection)  flags |= RawHelperProto::RAW_FLAG_LENS_CORRECTION;
         if (cfg.lensVignetting)  flags |= RawHelperProto::RAW_FLAG_LENS_VIGNETTING;
         if (cfg.lensAutoScale)   flags |= RawHelperProto::RAW_FLAG_LENS_AUTO_SCALE;
+        if (cfg.matchCameraLook) flags |= RawHelperProto::RAW_FLAG_MATCH_CAMERA_LOOK;
         return flags;
     }
 
@@ -764,6 +768,7 @@ namespace {
             r.demosaicQuality = cfg.demosaicQuality;
             r.arg1 = arg1;
             r.waveletDenoise = cfg.waveletDenoise;
+            r.exposureEV = cfg.exposureEV;
             r.pathChars = static_cast<uint32_t>(widePath.size());
             r.inMemBytes = inMemBytes;
             if (inMemBytes > 0) {
@@ -1067,20 +1072,22 @@ namespace {
                             static_cast<unsigned>(thumb->height),
                             static_cast<unsigned>(thumb->data_size),
                             lr->sizes.flip);
-                        g_lr.clear_mem(thumb);
-                        g_lr.adjust_sizes_info_only(lr);
-                        if (outW) *outW = static_cast<int>(lr->sizes.iwidth);
-                        if (outH) *outH = static_cast<int>(lr->sizes.iheight);
-                        g_lr.close(lr);
-                        return kRawResultOk;
                     }
                 }
                 if (thumb) g_lr.clear_mem(thumb);
             }
-            // No JPEG thumbnail available; leave outThumbSize == 0 so Picasa falls through to full RAW decode.
+            // Match Picasa/PhotoViewer dcraw (0x00467398 / 0x008CD698): when extractThumb != 0,
+            // dcraw returns unrotated sensor dimensions in *outW/*outH so the caller's
+            // (*outW > *outH) == (jpegW > jpegH) check triggers EXIF rotation and resets tag 0xD to 1.
+            // If no JPEG thumbnail was extracted, outThumbSize stays 0 so Picasa falls through to full RAW decode.
             g_lr.adjust_sizes_info_only(lr);
-            if (outW) *outW = static_cast<int>(lr->sizes.iwidth);
-            if (outH) *outH = static_cast<int>(lr->sizes.iheight);
+            int thumbOrigW = static_cast<int>(lr->sizes.iwidth);
+            int thumbOrigH = static_cast<int>(lr->sizes.iheight);
+            if (lr->sizes.flip & 4) {
+                std::swap(thumbOrigW, thumbOrigH);
+            }
+            if (outW) *outW = thumbOrigW;
+            if (outH) *outH = thumbOrigH;
             g_lr.close(lr);
             return kRawResultOk;
         }
@@ -1124,8 +1131,10 @@ namespace {
         };
 
         auto runProcessPass = [&](libraw_data_t* handle, bool halfSize, int fbddMode, int demosaicQual,
-                                  libraw_processed_image_t*& outImg, int& outErrCode, const char*& outStage) -> bool {
+                                  libraw_processed_image_t*& outImg, uint8_t outToneLut[256], bool& outHasToneLut,
+                                  int& outErrCode, const char*& outStage) -> bool {
             outImg = nullptr;
+            outHasToneLut = false;
             outErrCode = LIBRAW_SUCCESS;
             outStage = "";
 
@@ -1141,6 +1150,7 @@ namespace {
             handle->params.threshold = cfg.waveletDenoise;
             handle->params.user_qual = demosaicQual;
             handle->params.half_size = halfSize ? 1 : 0;
+            ConfigureLibRawExposure(handle, cfg.autoBright, cfg.exposureEV);
 
             int rc = g_lr.unpack(handle);
             if (rc != LIBRAW_SUCCESS) {
@@ -1171,6 +1181,20 @@ namespace {
                 return false;
             }
 
+            if (cfg.matchCameraLook && !cfg.autoBright) {
+                if (g_lr.unpack_thumb(handle) == LIBRAW_SUCCESS) {
+                    int thErr = 0;
+                    libraw_processed_image_t* thumb = g_lr.make_mem_thumb(handle, &thErr);
+                    if (thumb && thumb->type == LIBRAW_IMAGE_JPEG && thumb->data_size > 0) {
+                        outHasToneLut = ComputeMatchedToneLutFromJpeg(
+                            thumb->data, thumb->data_size,
+                            memImg->data, memImg->width, memImg->height, memImg->colors,
+                            outToneLut);
+                    }
+                    if (thumb) g_lr.clear_mem(thumb);
+                }
+            }
+
             // Release LibRaw's large 16-bit scratch image BEFORE Picasa allocates ytImage.
             if (g_lr.free_image) g_lr.free_image(handle);
             if (g_lr.recycle_datastream) g_lr.recycle_datastream(handle);
@@ -1186,10 +1210,12 @@ namespace {
 
         const ULONGLONG t0 = GetTickCount64();
         libraw_processed_image_t* img = nullptr;
+        uint8_t toneLut[256] = {};
+        bool hasToneLut = false;
         int failCode = LIBRAW_SUCCESS;
         const char* failStage = "";
 
-        bool ok = runProcessPass(lr, useHalfSize, effectiveFbdd, effectiveQual, img, failCode, failStage);
+        bool ok = runProcessPass(lr, useHalfSize, effectiveFbdd, effectiveQual, img, toneLut, hasToneLut, failCode, failStage);
         if (!ok && failCode == kRawResultCancelled) {
             g_lr.close(lr);
             return kRawResultCancelled;
@@ -1206,7 +1232,7 @@ namespace {
                 return kRawResultError;
             }
             useHalfSize = true;
-            ok = runProcessPass(lr, true, 0, 0, img, failCode, failStage);
+            ok = runProcessPass(lr, true, 0, 0, img, toneLut, hasToneLut, failCode, failStage);
             if (!ok && failCode == kRawResultCancelled) {
                 g_lr.close(lr);
                 return kRawResultCancelled;
@@ -1231,7 +1257,7 @@ namespace {
                 return kRawResultError;
             }
             useHalfSize = true;
-            if (!runProcessPass(lr, true, 0, 0, img, failCode, failStage) || !img) {
+            if (!runProcessPass(lr, true, 0, 0, img, toneLut, hasToneLut, failCode, failStage) || !img) {
                 LogPrintf("ERROR: LibRaw half-size retry %s failed (%s) for \"%s\"",
                     failStage, SafeStrError(failCode), fileCStr);
                 g_lr.close(lr);
@@ -1291,6 +1317,10 @@ namespace {
                     }
                 }
             }
+        }
+
+        if (hasToneLut) {
+            ApplyToneLutToBgrx(dstBase, w, h, dstStride, toneLut);
         }
 
         // Preserve true full-resolution dimensions in Properties/aspect ratio when decoded at half size.
@@ -1425,6 +1455,12 @@ namespace {
 
 bool IsLibRawActive() {
     return g_libRawActive;
+}
+
+void GetRawEngineStatus(bool& outHelper64, bool& outLocal32, bool& outActive) {
+    outHelper64 = g_helperAvailable;
+    outLocal32 = g_hasLocalLibRaw;
+    outActive = g_libRawActive;
 }
 
 void ShutdownPicasaRawHelper() {
