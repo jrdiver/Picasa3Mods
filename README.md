@@ -134,3 +134,9 @@ To uninstall:
 # Remove winmm.dll, version.dll, and mods\
 .\install.ps1 -Uninstall -RemoveMods
 ```
+
+## License
+
+This project is licensed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE) for the full text.
+
+If you distribute a release zip bundling optional companion libraries (LAV Filters, FFmpeg, LibRaw, Lensfun DB), include their respective license files and upstream source links/offers as listed in the **Tested Dependencies** table above.
