@@ -120,7 +120,9 @@
     <None Include="build.ps1" />
     <None Include="build_libraw.ps1" />
     <None Include="install.ps1" />
+    <None Include="package_release.ps1" />
     <None Include="LICENSE" />
+    <None Include="THIRD_PARTY_NOTICES.txt" />
     <None Include="README.md" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

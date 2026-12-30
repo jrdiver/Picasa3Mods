@@ -5,7 +5,7 @@ Modernizes **Google Picasa 3.9.141.259** (32-bit) via a drop-in `winmm.dll` prox
 - **Modern Video Playback & Thumbnails**: Restores `.mp4`, `.mov`, `.m4v`, `.3gp`, `.3g2`, `.m2v`, `.webm`, `.mts`, `.m2ts`, `.flv`, `.ogv`, `.ogg` (including H.264 and H.265/HEVC) via portable 32-bit LAV Filters.
 - **Modern MP4 Movie Export**: Routes folder movie export through FFmpeg (H.264, HEVC, or stream copy) with live progress/cancel, trim & rotation support, timestamp preservation, and automatic square-pixel fixing for anamorphic video (e.g. 16:9 DVD rips).
 - **Modern RAW Decoding & Lens Corrections**: Replaces Picasa's 2013 `dcraw` with 64-bit out-of-process LibRaw in both `Picasa3.exe` and `PicasaPhotoViewer.exe` — fixing newer `.orf`/`.arw`/`.dng` files, adding `.ori`, `.cr3`, `.rwl`, `.iiq`, `.gpr`, `.fff`, and applying embedded DNG `OpcodeList3`, Sony `.ARW` embedded lens profiles, or optional Lensfun XML lens profiles.
-- **`A:` / `B:` Drive Support**: Patches Picasa's hardcoded `C:`-onward drive enumerator so HDDs, network shares, or `subst` drives mapped to `A:` or `B:` appear in **Folder Manager** / **Add Folder to Picasa**.
+- **`A:` / `B:` Drive Support & Atomic Watch-List Saves**: Patches Picasa's hardcoded `C:`-onward drive enumerator so HDDs, network shares, or `subst` drives mapped to `A:` or `B:` appear in **Folder Manager** / **Add Folder to Picasa**, and replaces `watchedfolders.txt` writes with flush-and-rename atomic saves so crashes cannot truncate watched folders back to **Scan Once**.
 
 ## Tested Dependencies
 
@@ -71,6 +71,19 @@ Requires **Visual Studio 2026** (or Build Tools) with the **x86 (`Win32`) and x6
    .\build_libraw.ps1
    ```
    Outputs a self-contained `/MT` `libraw.dll` (only depends on `KERNEL32.dll` and `WS2_32.dll`).
+
+## Packaging a Release
+
+To build distributable ZIPs with standalone `install.bat` / `uninstall.bat` scripts, `THIRD_PARTY_NOTICES.txt`, bundled licenses, and `SHA256SUMS.txt`:
+
+```powershell
+.\package_release.ps1
+```
+
+Outputs to `dist\`:
+- `PicasaMod-v<version>.zip` — All-in-One bundle (includes LAV, FFmpeg, LibRaw, and Lensfun XML profiles)
+- `PicasaMod-v<version>-core.zip` — Core binaries only (`winmm.dll`, `version.dll`, `picasa_raw_helper64.exe`)
+- `SHA256SUMS.txt` — SHA-256 checksums for the ZIPs and compiled binaries
 
 ## Configuration
 

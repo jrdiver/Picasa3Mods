@@ -1,0 +1,39 @@
+THIRD-PARTY NOTICES
+===================
+
+PicasaMod itself is licensed under the GNU General Public License v3.0 (see LICENSE).
+
+The All-in-One release bundle distributes the following third-party open-source
+components unmodified. Their license texts are included in the licenses\ folder.
+Corresponding source code is available from the upstream project links below.
+
+1. MinHook 1.3.4 (statically linked at compile time)
+   License : BSD-2-Clause
+   License file : licenses\MinHook-BSD2.txt
+   Upstream : https://github.com/TsudaKageyu/minhook
+
+2. LAV Filters 0.83 (x86 portable DirectShow filters in payload\mods\lav\)
+   License : GNU General Public License v2.0 or later (GPL-2.0-or-later)
+   License file : licenses\LAVFilters-GPLv2.txt
+   Upstream : https://github.com/Nevcairiel/LAVFilters
+
+3. FFmpeg n9.1 (win64-gpl static build in payload\mods\ffmpeg\ffmpeg.exe)
+   License : GNU General Public License v3.0 (GPL-3.0)
+   License file : licenses\FFmpeg-GPLv3.txt
+   Upstream : https://ffmpeg.org/
+   Build source : https://github.com/BtbN/FFmpeg-Builds
+
+4. LibRaw 0.22.3 (x64 primary in payload\mods\raw\x64\libraw.dll; optional x86 fallback in payload\mods\raw\libraw.dll)
+   License : LGPL-2.1 or CDDL-1.0 (dual-licensed; choose either)
+   License files: licenses\LibRaw-LGPL2.1.txt, licenses\LibRaw-CDDL1.0.txt
+   Upstream : https://www.libraw.org/
+   Source : https://github.com/LibRaw/LibRaw
+
+5. Lensfun Database 0.3.4 (optional XML profiles in payload\mods\raw\lensfun\)
+   License : Creative Commons Attribution-ShareAlike 3.0 (CC-BY-SA-3.0)
+   License file : licenses\Lensfun-CC-BY-SA-3.0.txt
+   Upstream : https://lensfun.github.io/
+   Source : https://github.com/lensfun/lensfun
+
+Note: PicasaMod does not include, modify, or redistribute Google Picasa 3.
+You must have Google Picasa 3.9.141.259 already installed on your machine.

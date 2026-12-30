@@ -1,13 +1,16 @@
-# PicasaVideoMod build outputs & local artifacts
+# PicasaMod build outputs & local artifacts
 build/
 build_*/
+dist/
 mods/
 *.dll
 *.exe
 *.lib
 *.exp
 *.ax
+*.zip
 _build*.cmd
+PicasaMod.ini
 PicasaVideoMod.ini
 
 ## Ignore Visual Studio temporary files, build results, and

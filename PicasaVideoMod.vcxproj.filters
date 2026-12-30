@@ -94,7 +94,13 @@
     <None Include="install.ps1">
       <Filter>Scripts &amp; Docs</Filter>
     </None>
+    <None Include="package_release.ps1">
+      <Filter>Scripts &amp; Docs</Filter>
+    </None>
     <None Include="LICENSE">
+      <Filter>Scripts &amp; Docs</Filter>
+    </None>
+    <None Include="THIRD_PARTY_NOTICES.txt">
       <Filter>Scripts &amp; Docs</Filter>
     </None>
     <None Include="README.md">
